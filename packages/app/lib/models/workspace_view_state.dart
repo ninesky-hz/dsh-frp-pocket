@@ -228,6 +228,11 @@ class WorkspaceViewState {
   }
 
   /// 会话该按什么顺序上屏：置顶在前，其余按工作区顺序；归档的整体不显示。
+  ///
+  /// 置顶集合是 host 侧的 registry-global 集合，不要求会话属于某个工作区，
+  /// 所以「置顶了但没有任何工作区认领」的会话也必须进列表：它既不会出现在
+  /// 工作区组里，又会被 [mentions] 判定为「状态机已知」，那一刻列表页就拿不
+  /// 到它——置顶反而让它消失。这里把它们接在置顶段末尾，交给置顶组收编。
   List<String> get orderedSessionIds {
     final seen = <String>{};
     final visible = <String>[];
@@ -247,6 +252,11 @@ class WorkspaceViewState {
       } else {
         rest.add(id);
       }
+    }
+    for (final id in _pinned) {
+      if (seen.contains(id)) continue;
+      if (_archived.contains(id)) continue;
+      pinned.add(id);
     }
     return List<String>.unmodifiable(pinned..addAll(rest));
   }

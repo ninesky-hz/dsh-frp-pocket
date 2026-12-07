@@ -353,4 +353,35 @@ void main() {
     expect(state.workspaceOf('s2'), isNotNull);
     expect(state.workspaceOf('s3'), isNull);
   });
+
+  test('置顶但没有任何工作区认领的会话仍然进列表（置顶段）', () {
+    final state = WorkspaceViewState()
+      ..apply(
+        WorkspaceFrame.tryParse(<String, Object?>{
+          'type': 'baseline',
+          'value': <String, Object?>{
+            'items': <Object?>[
+              <String, Object?>{
+                'workspaceId': 'w1',
+                'title': '一号库',
+                'path': '/repo/one',
+                'sessionIds': <Object?>['s1', 's2'],
+              },
+            ],
+            // orphan：这个工作区在 host 的 registry 里已经不存在了，会话只剩
+            // 一个 pin 标记，任何 workspace.sessionIds 都不含它。
+            'pinnedSessionIds': <Object?>['orphan', 's2'],
+          },
+        })!,
+      );
+
+    expect(state.mentions('orphan'), isTrue, reason: 'pin 也算状态机已知');
+    expect(state.workspaceOf('orphan'), isNull);
+    // 有归属的置顶（s2）先按工作区顺序，无归属的置顶接在后面，其余照旧。
+    expect(state.orderedSessionIds, <String>['s2', 'orphan', 's1']);
+
+    // 取消置顶后它就彻底离开列表——没有工作区收留它。
+    state.markPinned('orphan', pinned: false);
+    expect(state.orderedSessionIds, <String>['s2', 's1']);
+  });
 }

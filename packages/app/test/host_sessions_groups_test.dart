@@ -264,6 +264,32 @@ void main() {
     expect(s2Top, lessThan(w1Top));
   });
 
+  testWidgets('置顶一条不属于任何工作区的会话：进置顶组，不会从列表里消失', (tester) async {
+    // 现场的形态：host 的 pin 是 registry-global，会话 cwd 指向一个已经不在
+    // 工作区表里的目录，所以任何 workspace.sessionIds 都不含它。
+    final api = _FakeApi(<SessionSummary>[
+      ..._sessions(),
+      _summary('orphan', '孤儿会话'),
+    ]);
+    final remote = _FakeRemote();
+    addTearDown(remote.workspaces.close);
+
+    await _pump(tester, api: api, remote: remote, grouped: true);
+    await _baseline(tester, remote);
+
+    // 置顶之前：它落在「未分组」组里，看得见。
+    expect(_card('orphan'), findsOneWidget);
+    expect(_header('ungrouped'), findsOneWidget);
+
+    // 置顶之后：进置顶组——不能因为「既没有工作区收、又被 pin 标记挡住补录」而消失。
+    await _baseline(tester, remote, pinned: const <String>['orphan']);
+    expect(_header('pinned'), findsOneWidget);
+    expect(find.text('置顶 · 1'), findsOneWidget);
+    expect(_card('orphan'), findsOneWidget, reason: '置顶后仍然必须渲染这张卡片');
+    expect(_header('ungrouped'), findsNothing, reason: '它已经在置顶组里了');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('分组模式下卡片的「更多操作」回调照常可用', (tester) async {
     final api = _FakeApi(_sessions());
     final remote = _FakeRemote();

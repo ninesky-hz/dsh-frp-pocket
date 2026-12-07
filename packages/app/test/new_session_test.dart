@@ -67,15 +67,28 @@ class _FakeApi extends DshApi {
   }
 }
 
-/// 记录 `session/create` 的入参；工作区流由测试手动推帧，其余流保持空。
+/// 记录 `session/create` 与 `workspace/create` 的入参；工作区流由测试手动推帧，
+/// 其余流保持空。
 class _FakeRemote extends DshRemote {
-  _FakeRemote({this.createError}) : super(host: _host);
+  _FakeRemote({this.createError, this.ensureError}) : super(host: _host);
 
   final Object? createError;
 
+  /// 非空时 `ensureWorkspace` 抛它，用来验证「登记失败不挡住新建」。
+  final Object? ensureError;
+
   final List<Map<String, Object?>> creates = <Map<String, Object?>>[];
+  final List<String> ensures = <String>[];
   final StreamController<DshStreamFrame> workspaces =
       StreamController<DshStreamFrame>.broadcast();
+
+  @override
+  Future<String?> ensureWorkspace(String cwd) async {
+    ensures.add(cwd);
+    final error = ensureError;
+    if (error != null) throw error;
+    return 'ws-ensured';
+  }
 
   @override
   Stream<DshStreamFrame> followWorkspaces() => workspaces.stream;
@@ -188,7 +201,7 @@ void main() {
     expect(find.byType(SessionChatScreen), findsOneWidget);
   });
 
-  testWidgets('其他目录新建：把路径作为 cwd 发出去', (tester) async {
+  testWidgets('其他目录新建：先把路径登记成工作区，再用 workspaceId 建会话', (tester) async {
     final remote = _FakeRemote();
     await _pump(tester, remote);
 
@@ -204,9 +217,41 @@ void main() {
     await tester.tap(find.text('创建'));
     await tester.pumpAndSettle();
 
+    expect(
+      remote.ensures,
+      <String>[r'D:\Ai-Project\demo'],
+      reason: '手选目录要先登记成工作区，否则这条会话不属于任何组',
+    );
     expect(remote.creates, hasLength(1));
-    expect(remote.creates.single['cwd'], r'D:\Ai-Project\demo');
+    expect(remote.creates.single['workspaceId'], 'ws-ensured');
+    expect(
+      remote.creates.single['cwd'],
+      isNull,
+      reason: '已经有工作区了就别再传 cwd，两个来源会打架',
+    );
+    expect(find.byType(SessionChatScreen), findsOneWidget);
+  });
+
+  testWidgets('登记工作区失败：退回只带 cwd 建会话，不挡住新建', (tester) async {
+    final remote = _FakeRemote(
+      ensureError: const DshApiException('workspace/invalid-path', '目录不存在'),
+    );
+    await _pump(tester, remote);
+
+    await tester.tap(find.byKey(const ValueKey<String>('new-session')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('new-session.other')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('new-session.path')),
+      r'D:\Ai-Project\demo',
+    );
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+
+    expect(remote.ensures, hasLength(1));
     expect(remote.creates.single['workspaceId'], isNull);
+    expect(remote.creates.single['cwd'], r'D:\Ai-Project\demo');
     expect(find.byType(SessionChatScreen), findsOneWidget);
   });
 
@@ -241,9 +286,10 @@ void main() {
     await tester.tap(find.text('创建'));
     await tester.pumpAndSettle();
 
+    expect(remote.ensures, <String>[r'D:\Ai-Project\demo']);
     expect(remote.creates, hasLength(1));
-    expect(remote.creates.single['cwd'], r'D:\Ai-Project\demo');
-    expect(remote.creates.single['workspaceId'], isNull);
+    expect(remote.creates.single['workspaceId'], 'ws-ensured');
+    expect(remote.creates.single['cwd'], isNull);
   });
 
   testWidgets('失败时留在列表页并提示，不推进会话页', (tester) async {    final remote = _FakeRemote(

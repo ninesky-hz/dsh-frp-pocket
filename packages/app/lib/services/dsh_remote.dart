@@ -936,6 +936,25 @@ class DshRemote {
     return asText(value['title']) ?? body;
   }
 
+  /// 把宿主上的目录登记成工作区，返回它的 `workspaceId`。
+  ///
+  /// `workspace/create` 本身幂等：同一个路径再调一次只是把已有记录原样返回
+  /// （`created: false`），所以调用方不必自己去重。返回 null 表示这次没拿到
+  /// 可用的工作区（目录不可用、宿主没开工作区服务……）——调用方应当退回
+  /// 「只带 cwd 建会话」，别让登记失败挡住新建。
+  Future<String?> ensureWorkspace(String cwd) async {
+    final value = await call<Map<String, Object?>>(
+      'workspace/create',
+      <String, Object?>{
+        'request': <String, Object?>{'path': cwd},
+      },
+    );
+    final workspace = value['workspace'];
+    if (workspace is! Map) return null;
+    final id = asText(workspace['workspaceId']);
+    return (id == null || id.isEmpty) ? null : id;
+  }
+
   /// 新建会话：给 `workspaceId` 就挂到那个工作区（它的路径成为 cwd），
   /// 只给 `cwd` 就是一个裸目录；两个都不给则由宿主用 `dsh web` 进程的工作目录。
   ///

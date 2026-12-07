@@ -493,11 +493,29 @@ class _HostSessionsScreenState extends State<HostSessionsScreen>
     if (!mounted || target == null) return;
     setState(() => _creating = true);
     try {
+      // 手输/浏览来的目录先登记成工作区（`workspace/create` 幂等）。只带 cwd
+      // 建出来的会话不属于任何工作区：桌面端只能把它塞进「未分组」，App 端
+      // 一旦置顶就再没有组收它——置顶反而让它在列表里消失。
+      var workspaceId = target.workspaceId;
+      var cwd = target.workspaceId == null ? target.cwd : null;
+      if (workspaceId == null && cwd != null && cwd.trim().isNotEmpty) {
+        String? ensured;
+        try {
+          ensured = await remote.ensureWorkspace(cwd.trim());
+        } catch (_) {
+          // 登记失败退回裸 cwd：新建会话本身不该被这一步挡住。
+          ensured = null;
+        }
+        if (ensured != null) {
+          workspaceId = ensured;
+          cwd = null;
+        }
+      }
       // 挂了工作区就只发 workspaceId：再带 cwd 会让「用哪个目录」有两个来源。
       // 工作区那条 `cwd` 只用来给这个新会话先造一个像样的标题。
       final sessionId = await remote.createSession(
-        workspaceId: target.workspaceId,
-        cwd: target.workspaceId == null ? target.cwd : null,
+        workspaceId: workspaceId,
+        cwd: cwd,
       );
       if (!mounted) return;
       final created = SessionSummary.fromJson(<String, Object?>{

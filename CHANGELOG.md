@@ -1,3 +1,26 @@
+## 2026-12-07（App 里选目录新建的会话没有归属，置顶后从列表里消失）
+
+### app 1.17.2+72
+
+**症状**：在 App 里用「新建会话 → 其他目录…」挑一个目录建会话，聊完回列表把它**置顶**——这条会话直接不见了。没置顶时它待在「未分组」里，看得见。
+
+- **根因**（两层，缺一层都不会出事）：
+
+  1. **新建时就没给会话一个工作区**：宿主 `session/create` 只在请求带 `workspaceId` 时才 `workspace.attachSession(sessionId)`；只带 `cwd` 时它只把会话落在那条路径上，既不建工作区、也不登记到任何地方（`@deepseek-ai/dsh-api-session-controller/lib/index.js` 的 `SessionCommandController.create()`）。而 App 的「其他目录…」走的正是裸 `cwd`：`_pickSessionTarget()` 返回 `(workspaceId: null, cwd: path)`，`createSession(cwd: …)` 发出去就完事。于是这条会话从出生起就没有工作区认领。
+  2. **置顶把它从两条路里同时挤掉**：`WorkspaceViewState.orderedSessionIds` 只从 `workspace.sessionIds` 收会话；`mentions()` 又把「已置顶」当成状态机已知；列表页补录快照里多出来的会话时 `if (_workspace.mentions(id)) continue` 会跳过它。置顶前它靠补录活在「未分组」，置顶后补录被跳过、`ordered` 里又没有它——卡片彻底消失。**置顶反而让它不见了。**
+
+- **改法**：
+  - `packages/app/lib/services/dsh_remote.dart`：新增 `ensureWorkspace(cwd)`，调 `workspace/create`（本身就幂等，同路径返回原记录）拿 `workspaceId`。
+  - `packages/app/lib/screens/host_sessions_screen.dart`：`_newSession()` 里手选/浏览来的目录先 `ensureWorkspace`，成功就改用 `workspaceId` 建会话（不再传 cwd）；登记失败退回裸 cwd，别让这一步挡住新建。
+  - `packages/app/lib/models/workspace_view_state.dart`：`orderedSessionIds` 在置顶段末尾补上「已 pin 但没有任何工作区认领」的会话，交给置顶组收编——历史遗留的孤儿会话置顶后也看得见。
+- 测试：
+  - `test/new_session_test.dart`：「其他目录新建」改成断言「先登记工作区、再用 workspaceId 建会话」；新增「登记工作区失败：退回只带 cwd 建会话，不挡住新建」。
+  - `test/workspace_view_state_test.dart`：新增「置顶但没有任何工作区认领的会话仍然进列表（置顶段）」。
+  - `test/host_sessions_groups_test.dart`：新增 widget 用例「置顶一条不属于任何工作区的会话：进置顶组，不会从列表里消失」。
+  - 三条都做了必红验证（回退修复即红）。`flutter analyze` No issues，`flutter test` **582 全过**。
+
+**安装**：下载 `dsh-pocket-1.17.2-72.apk`，`adb install -r` 覆盖安装即可（签名不变）。
+
 ## 2026-11-20（「清除」按下去报错；重启后还冒出第二个 frpc 抢同一个域名）
 
 ### app 1.17.1+71
