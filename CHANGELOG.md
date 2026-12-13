@@ -1,3 +1,23 @@
+## 2026-12-13（会话页显示 DSH 任务清单）
+
+### app 1.20.0+75
+
+**症状**：PC 端输入框上方有「任务 1 进行中 · 4 待处理」的清单条，模型用 `todo_write` 维护的任务进度一眼可见；App 端会话页完全看不到这块。
+
+- **根因**：DSH 把任务清单放在 `todos` 投影里（`todo/write` 事件整表替换），但该投影被 `SessionProjectionSummaryExcluded` 从 `session/list` 摘要中排除，App 既没解析 follow 快照里的 `projections.values.todos`，也没有走 `session/projections` 独立读口。
+
+- **改法**：
+  - 新增 `packages/app/lib/models/todo_item.dart`：`TodoItem` / `TodoStatus`，容错解析与头部摘要文案（`1 进行中 · 4 待处理`，已完成/进行中/待处理，0 段省略）。
+  - `packages/app/lib/services/dsh_remote.dart`：新增 `todosOf(sessionId)`（`session/projections`，拿不到返回空表）。
+  - `packages/app/lib/screens/session_chat_screen.dart`：进页补拉、follow 快照解析（只在 `todos` 键存在时覆盖）、`todo/write` 事件整表替换；输入框上方新增可折叠「任务」条（默认收起，展开看每条状态，空表时整块不出现）。
+- 测试：
+  - 新增 `test/session_chat_todo_test.dart`（4 条：无清单不渲染 / 摘要文案 / 展开可见 / 事件整表替换）。
+  - `flutter analyze` No issues，`flutter test` **603 全过**。
+
+**安装**：下载 `dsh-pocket-1.20.0-75.apk`，`adb install -r` 覆盖安装即可（签名不变）。
+
+---
+
 ## 2026-12-13（App 会话页「更多」菜单可选模型）
 
 ### app 1.19.0+74

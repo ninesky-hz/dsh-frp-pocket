@@ -19,6 +19,7 @@ import '../models/permission_option.dart';
 import '../models/prompt_image.dart';
 import '../models/session_event.dart';
 import '../models/session_summary.dart';
+import '../models/todo_item.dart';
 import '../models/workspace_view_state.dart';
 import '../utils/ids.dart';
 import 'dsh_api.dart';
@@ -579,6 +580,25 @@ class DshRemote {
       <String, Object?>{'sessionId': sessionId, ...selection.args},
     );
     return ModelSelection.tryParse(value['selected']) ?? selection;
+  }
+
+  /// 这个会话当前的任务清单（`session/projections` 的 `todos` 投影）。
+  ///
+  /// `todos` 被宿主从 `session/list` 摘要里排除，只有这条独立读口能拿到；
+  /// 拿不到就是空表，界面把整块藏起来。
+  Future<List<TodoItem>> todosOf(String sessionId) async {
+    try {
+      final Map<String, Object?> value = await call<Map<String, Object?>>(
+        'session/projections',
+        <String, Object?>{
+          'request': <String, Object?>{'sessionId': sessionId},
+        },
+      );
+      final values = asObjectMap(value['values']);
+      return TodoItem.parseList(values['todos']);
+    } on Object {
+      return const <TodoItem>[];
+    }
   }
 
   /// 发一条消息。返回本次的 requestId（同 id 重试是幂等的）。

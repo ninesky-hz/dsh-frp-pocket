@@ -21,6 +21,7 @@ import '../models/permission_option.dart';
 import '../models/prompt_image.dart';
 import '../models/session_event.dart';
 import '../models/session_summary.dart';
+import '../models/todo_item.dart';
 import '../models/turn_fold.dart';
 import '../services/dsh_api.dart';
 import '../services/dsh_remote.dart';
@@ -409,6 +410,12 @@ class _SessionChatScreenState extends State<SessionChatScreen>
   /// 正在写回模型：期间入口显示转圈，避免连点发两次选择。
   bool _modelBusy = false;
 
+  /// 这个会话当前的 DSH 任务清单（`todo/write` 投影）；空 = 还没拉到或不应显示。
+  List<TodoItem> _todos = const <TodoItem>[];
+
+  /// 任务清单是否收起；默认收起，和 PC 端一致。
+  bool _todosCollapsed = true;
+
   /// 这一帧的行快照与 key→下标，sliver 构建器和锚点计算共用同一份。
   List<ChatMessage> _rows = const <ChatMessage>[];
   Map<String, int> _index = const <String, int>{};
@@ -465,6 +472,9 @@ class _SessionChatScreenState extends State<SessionChatScreen>
     // 目录是全局的，不依赖这个会话进没进列表；进页就拉一次，好让入口自己亮
     // 起来（宿主没装模型服务时拉不到，入口就保持隐藏）。
     unawaited(_ensureModelCatalog());
+    // `todos` 被从 `session/list` 摘要里排除，进页补拉一次；follow 快照到了
+    // 会再覆盖一次，但那一步可能晚到。
+    unawaited(_loadTodos());
     _input.addListener(_onDraftChanged);
     // 这一页自己就盯着这一轮：全局那份接手交给它也没用了，还会撞成两条提醒。
     TurnWatch.instance.dropAdopted(sessionId: widget.session.sessionId);
@@ -676,6 +686,8 @@ class _SessionChatScreenState extends State<SessionChatScreen>
           return;
         }
         _asOfSeq = asOf;
+        // 快照里带着完整投影：任务清单直接以它为准，省掉一次独立读。
+        _applyTodoProjection(frame.raw);
         // 快照到齐 = 状态已经拿到手：这时候的队列才是最准的一份。
         unawaited(_refreshQueue());
         if (_messages.isEmpty) {
@@ -912,6 +924,9 @@ class _SessionChatScreenState extends State<SessionChatScreen>
           _title = title;
           changed = true;
         }
+      case 'todo/write':
+        // 整表替换：宿主每次写都带完整列表，直接换掉。
+        if (_applyTodos(event.data['todos'])) changed = true;
       case 'user/message':
         // 服务端回显了我们刚发的那条：把本地「发送中」气泡撤掉，避免问两遍。
         if (_resolvePending(event)) changed = true;
@@ -2503,6 +2518,156 @@ class _SessionChatScreenState extends State<SessionChatScreen>
   static bool _sameRoute(ModelSelection? current, String provider, String model) =>
       current != null && current.provider == provider && current.model == model;
 
+  /// 拉一次这个会话的任务清单（冷启动没有 follow 快照时用）。
+  Future<void> _loadTodos() async {
+    final todos = await _remote.todosOf(widget.session.sessionId);
+    if (!mounted || _disposed) return;
+    if (_applyTodos(todos)) setState(() {});
+  }
+
+  /// 从 follow 快照帧里取 `projections.values.todos` 投影。
+  ///
+  /// 快照里**没有** `todos` 键不代表「清单是空的」，只代表这一刀没带这项能力；
+  /// 只有键存在（哪怕是显式 null）才覆盖，否则会拿一个空快照把冷启动拉到的
+  /// 清单又抹掉。
+  void _applyTodoProjection(Map<String, Object?> raw) {
+    final projections = asObjectMap(raw['projections']);
+    final values = asObjectMap(projections['values']);
+    if (!values.containsKey('todos')) return;
+    if (_applyTodos(values['todos'])) setState(() {});
+  }
+
+  /// 应用一份整表；返回是否真的变了。
+  ///
+  /// 入参可能是 `session/projections` 回包里的 JSON（`List<Map>`），也可能是
+  /// `todosOf` 已经解好的 `List<TodoItem>`——两种都接受。
+  bool _applyTodos(Object? raw) {
+    final List<TodoItem> next = raw is List<TodoItem>
+        ? List<TodoItem>.unmodifiable(raw)
+        : TodoItem.parseList(raw);
+    if (next.length == _todos.length) {
+      var same = true;
+      for (var i = 0; i < next.length; i++) {
+        if (next[i].content != _todos[i].content ||
+            next[i].status != _todos[i].status) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return false;
+    }
+    _todos = next;
+    return true;
+  }
+
+  /// 任务清单条：默认收起，展开看每一条的状态；空表时整块不出现。
+  ///
+  /// 与 PC 端「任务 1 进行中 · 4 待处理」同款。
+  Widget _buildTodoPanel() {
+    if (_todos.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final progress = TodoItem.progressLabel(_todos);
+    return Container(
+      key: const ValueKey<String>('todo-panel'),
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          InkWell(
+            key: const ValueKey<String>('todo-panel-header'),
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => setState(() => _todosCollapsed = !_todosCollapsed),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    AppIcons.list,
+                    size: AppIcons.inline,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '任务',
+                    style: theme.textTheme.labelLarge
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      progress,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                    ),
+                  ),
+                  Icon(
+                    _todosCollapsed ? AppIcons.collapse : AppIcons.expand,
+                    size: AppIcons.inline,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (!_todosCollapsed)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  for (final item in _todos) _buildTodoRow(theme, item),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTodoRow(ThemeData theme, TodoItem item) {
+    final done = item.isDone;
+    final Color dot = switch (item.status) {
+      TodoStatus.completed => const Color(0xFF16A34A),
+      TodoStatus.inProgress => theme.colorScheme.primary,
+      TodoStatus.pending => theme.colorScheme.outline,
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              item.content,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: done
+                    ? theme.colorScheme.onSurfaceVariant
+                    : theme.colorScheme.onSurface,
+                decoration: done ? TextDecoration.lineThrough : null,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// 状态条：子智能体数量 / 谁在跑。
   ///
   /// 没有子智能体时整条不出现——大多数会话是一个人在跟自己说话。
@@ -3674,6 +3839,7 @@ class _SessionChatScreenState extends State<SessionChatScreen>
             _buildHostRequests(),
             _buildSubagentStrip(),
             if (_running || _streaming || _queuedCount > 0) _buildThinking(),
+            _buildTodoPanel(),
             _buildComposer(),
           ],
         ),
