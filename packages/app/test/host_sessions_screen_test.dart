@@ -52,6 +52,10 @@ SessionSummary _runningSession() => SessionSummary(
   updatedAt: DateTime.now().subtract(const Duration(minutes: 1)),
   tokens: 961333,
   goalPhase: 'blocked',
+  goalObjective: '把会话列表改成原生接口',
+  goalRoundsStarted: 4,
+  goalMaxRounds: 10,
+  goalBlockedReason: '等待用户回答 questions.jsonl',
 );
 
 SessionSummary _idleSession() => SessionSummary(
@@ -99,6 +103,40 @@ void main() {
     // tokens 走千分位，缺失/为 0 时不展示。
     expect(find.text('961,333 tokens'), findsOneWidget);
     expect(api.calls, 1);
+  });
+
+  testWidgets('有 goal 的会话渲染任务区：阶段徽章、目标、回合进度、受阻原因', (tester) async {
+    final api = _FakeApi((_) async => <SessionSummary>[_runningSession()]);
+    addTearDown(api.dispose);
+
+    await _pump(tester, api);
+
+    expect(
+      find.byKey(const ValueKey<String>('goal-phase.blocked')),
+      findsOneWidget,
+    );
+    expect(find.text('已受阻'), findsOneWidget);
+    expect(find.text('第 4/10 轮'), findsOneWidget);
+    expect(find.text('把会话列表改成原生接口'), findsOneWidget);
+    expect(find.text('等待用户回答 questions.jsonl'), findsOneWidget);
+  });
+
+  testWidgets('没有 goal 的会话不渲染任务区', (tester) async {
+    final api = _FakeApi((_) async => <SessionSummary>[_idleSession()]);
+    addTearDown(api.dispose);
+
+    await _pump(tester, api);
+
+    expect(find.byType(Card), findsOneWidget);
+    expect(find.text('另一个会话'), findsOneWidget);
+    expect(find.text('已受阻'), findsNothing);
+    expect(find.textContaining('轮'), findsNothing);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('goal-phase.'),
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets('空列表显示「这台主机还没有会话」', (tester) async {

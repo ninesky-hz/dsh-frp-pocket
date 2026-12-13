@@ -458,7 +458,11 @@ class _HostSessionsScreenState extends State<HostSessionsScreen>
           a.running != b.running ||
           a.updatedAt != b.updatedAt ||
           a.tokens != b.tokens ||
-          a.goalPhase != b.goalPhase) {
+          a.goalPhase != b.goalPhase ||
+          a.goalObjective != b.goalObjective ||
+          a.goalRoundsStarted != b.goalRoundsStarted ||
+          a.goalMaxRounds != b.goalMaxRounds ||
+          a.goalBlockedReason != b.goalBlockedReason) {
         return false;
       }
     }

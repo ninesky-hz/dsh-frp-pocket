@@ -30,9 +30,18 @@ Map<String, Object?> _fullItem() => <String, Object?>{
       'goal': <String, Object?>{
         'goal': <String, Object?>{
           'id': 'goal-1',
+          'revision': 3,
           'phase': 'blocked',
           'objective': '把会话列表改成原生接口',
+          'maxGoalRounds': 10,
+          'blockedReason': <String, Object?>{
+            'code': 'awaiting_input',
+            'message': '等待用户回答 questions.jsonl',
+          },
         },
+        'roundsStarted': 4,
+        'createdAt': 1794478000000,
+        'updatedAt': 1794478160593,
       },
     },
   },
@@ -135,6 +144,12 @@ void main() {
       expect(summary.updatedAt?.millisecondsSinceEpoch, 1794478160593);
       expect(summary.tokens, 681967 + 279366);
       expect(summary.goalPhase, 'blocked');
+      expect(summary.goalObjective, '把会话列表改成原生接口');
+      expect(summary.goalRoundsStarted, 4);
+      expect(summary.goalMaxRounds, 10);
+      expect(summary.goalBlockedReason, '等待用户回答 questions.jsonl');
+      expect(summary.hasGoal, isTrue);
+      expect(summary.goalPhaseLabel, '已受阻');
     });
 
     test('缺 title 时退回 cwd 的最后一段', () {
@@ -152,6 +167,12 @@ void main() {
       expect(summary.tokens, 0);
       expect(summary.running, isFalse);
       expect(summary.goalPhase, isNull);
+      expect(summary.hasGoal, isFalse);
+      expect(summary.goalPhaseLabel, isNull);
+      expect(summary.goalObjective, isNull);
+      expect(summary.goalRoundsStarted, 0);
+      expect(summary.goalMaxRounds, 0);
+      expect(summary.goalBlockedReason, isNull);
     });
 
     test('连 cwd 都没有时用「未命名会话」', () {

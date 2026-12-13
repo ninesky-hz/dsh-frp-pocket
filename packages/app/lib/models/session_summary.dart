@@ -14,6 +14,10 @@ class SessionSummary {
     this.updatedAt,
     this.tokens = 0,
     this.goalPhase,
+    this.goalObjective,
+    this.goalRoundsStarted = 0,
+    this.goalMaxRounds = 0,
+    this.goalBlockedReason,
     this.parentSessionId,
     this.origin,
     this.blank = false,
@@ -27,7 +31,8 @@ class SessionSummary {
     final cwd = _asText(json['cwd']) ?? '';
     final values = _projectionValues(json);
     final usage = _asMap(values['tokenUsage']);
-    final goal = _asMap(_asMap(values['goal'])['goal']);
+    final goalProjection = _asMap(values['goal']);
+    final goal = _asMap(goalProjection['goal']);
 
     return SessionSummary(
       sessionId: _asText(json['sessionId']) ?? '',
@@ -38,6 +43,10 @@ class SessionSummary {
       updatedAt: _asDate(json['updatedAt']),
       tokens: _asInt(usage['uncachedInputTokens']) + _asInt(usage['outputTokens']),
       goalPhase: _asText(goal['phase']),
+      goalObjective: _asText(goal['objective']),
+      goalRoundsStarted: _asInt(goalProjection['roundsStarted']),
+      goalMaxRounds: _asInt(goal['maxGoalRounds']),
+      goalBlockedReason: _asText(_asMap(goal['blockedReason'])['message']),
       parentSessionId: _asText(json['parentSessionId']),
       origin: _asText(json['origin']),
       blank: _asBool(json['blank']),
@@ -61,8 +70,26 @@ class SessionSummary {
   /// 计费口径的 token 数：`uncachedInputTokens + outputTokens`。
   final int tokens;
 
-  /// goal 阶段（`running | blocked | done` 等），没有 goal 时为 null。
+  /// goal 阶段（`active | paused | blocked | complete` 等），没有 goal 时为 null。
   final String? goalPhase;
+
+  /// goal 的目标描述（`projections.values.goal.goal.objective`）。
+  ///
+  /// 这是「这条会话正在做什么任务」的人话版本；没有 goal 或字段缺失时为 null。
+  final String? goalObjective;
+
+  /// goal 已开始的回合数（`projections.values.goal.roundsStarted`）。
+  ///
+  /// 没有 goal 时为 0；仅当 [goalMaxRounds] > 0 时才有「进度」的显示意义。
+  final int goalRoundsStarted;
+
+  /// goal 允许的最大回合数（`projections.values.goal.goal.maxGoalRounds`）。
+  ///
+  /// 建 goal 时没设上限则为 0，此时不展示「第 X/Y 轮」。
+  final int goalMaxRounds;
+
+  /// goal 受阻原因的人话（`goal.goal.blockedReason.message`），非 blocked 时为 null。
+  final String? goalBlockedReason;
 
   /// 派生子会话（worker）指回父会话的 id；顶层会话为 null。
   final String? parentSessionId;
@@ -95,6 +122,22 @@ class SessionSummary {
   /// 列表/状态条上该显示的名字：优先派工时起的 label。
   String get displayTitle => subagentLabel ?? title;
 
+  /// 这条会话挂着一个 goal（任务）时才是 true，列表页据此决定要不要画任务区。
+  bool get hasGoal => goalPhase != null;
+
+  /// goal 阶段的中文标签；没有 goal 时为 null。
+  ///
+  /// DSH 给的是机器值（`active | paused | blocked | complete`），不认识的值原样
+  /// 透传，避免 DSH 升级加了新阶段时列表里出现空标签。
+  String? get goalPhaseLabel => switch (goalPhase) {
+    'active' => '进行中',
+    'paused' => '已暂停',
+    'blocked' => '已受阻',
+    'complete' => '已完成',
+    final String phase => phase,
+    null => null,
+  };
+
   /// 这是被派出去的子会话（而不是用户自己开的一个）。
   bool get isSubagent => origin == 'subagent' || parentSessionId != null;
 
@@ -111,6 +154,10 @@ class SessionSummary {
     updatedAt: updatedAt,
     tokens: tokens,
     goalPhase: goalPhase,
+    goalObjective: goalObjective,
+    goalRoundsStarted: goalRoundsStarted,
+    goalMaxRounds: goalMaxRounds,
+    goalBlockedReason: goalBlockedReason,
     parentSessionId: parentSessionId,
     origin: origin,
     blank: blank,

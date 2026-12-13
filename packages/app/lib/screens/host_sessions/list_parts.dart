@@ -282,6 +282,10 @@ class _SessionCard extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                    if (session.hasGoal) ...<Widget>[
+                      const SizedBox(height: 6),
+                      _GoalSection(session: session),
+                    ],
                     if (session.cwd.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 4),
                       Text(
@@ -355,6 +359,108 @@ class _SessionCard extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 会话卡片上的「任务区」：阶段徽章 + 目标描述 + 回合进度 + 受阻原因。
+///
+/// 只在 `session.hasGoal` 时渲染（见 [_SessionCard]）。目标描述（objective）是
+/// 这条会话「正在做什么」的人话，单独一行最多两行截断；受阻原因只在 blocked 时
+/// 出现，用错误色提示它当前卡在哪。
+class _GoalSection extends StatelessWidget {
+  const _GoalSection({required this.session});
+
+  final SessionSummary session;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final objective = session.goalObjective;
+    final blocked = session.goalBlockedReason;
+    final progress = session.goalMaxRounds > 0
+        ? '第 ${session.goalRoundsStarted}/${session.goalMaxRounds} 轮'
+        : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            _GoalPhaseBadge(
+              phase: session.goalPhase!,
+              label: session.goalPhaseLabel ?? session.goalPhase!,
+            ),
+            if (progress != null) ...<Widget>[
+              const SizedBox(width: 8),
+              Text(
+                progress,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ],
+        ),
+        if (objective != null && objective.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 4),
+          Text(
+            objective,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+        ],
+        if (blocked != null && blocked.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 4),
+          Text(
+            blocked,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// 任务阶段的胶囊徽章：底色用阶段语义色打淡，文字用同一色加粗。
+///
+/// 带 `ValueKey('goal-phase.<phase>')`：widget 测试能精确断言某个阶段徽章在不在。
+class _GoalPhaseBadge extends StatelessWidget {
+  const _GoalPhaseBadge({required this.phase, required this.label});
+
+  final String phase;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = switch (phase) {
+      'active' => theme.colorScheme.primary,
+      'blocked' => theme.colorScheme.error,
+      'complete' => const Color(0xFF16A34A),
+      _ => theme.colorScheme.onSurfaceVariant,
+    };
+    return Container(
+      key: ValueKey<String>('goal-phase.$phase'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: color,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );

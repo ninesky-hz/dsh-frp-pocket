@@ -1,3 +1,22 @@
+## 2026-12-13（App 会话列表显示 DSH 任务清单）
+
+### app 1.18.0+73
+
+**症状**：回家里看有哪些任务在跑，列表里只有会话标题，看不到这条会话挂着的 DSH goal（任务）——它的目标、跑到第几轮、卡在哪，都得点进会话才知道。
+
+- **根因**：`session/list` 早就把 `projections.values.goal` 投影带下来了（目标、阶段、回合进度、受阻原因都在），但 App 只解析了 `phase` 用来做列表 diff，从没渲染。
+
+- **改法**：
+  - `packages/app/lib/models/session_summary.dart`：新增 `goalObjective` / `goalRoundsStarted` / `goalMaxRounds` / `goalBlockedReason` 字段，以及 `hasGoal` / `goalPhaseLabel`（`active→进行中`、`paused→已暂停`、`blocked→已受阻`、`complete→已完成`，未知阶段原样透传）。
+  - `packages/app/lib/screens/host_sessions/list_parts.dart`：新增 `_GoalSection` + `_GoalPhaseBadge`，有 goal 的卡片在标题下渲染任务区——阶段徽章 + 目标描述（2 行截断）+ 回合进度（`第 X/Y 轮`，仅设了上限时）+ 受阻原因（错误色，1 行）。
+  - `packages/app/lib/screens/host_sessions_screen.dart`：`_sameSessions` 比较新增 4 个 goal 字段，goal 变化时列表会重建。
+- 测试：
+  - `test/session_summary_test.dart`：完整 JSON 断言新字段；无 goal 时断言默认值（null/0）。
+  - `test/host_sessions_screen_test.dart`：新增「有 goal 的会话渲染任务区」「没有 goal 的会话不渲染任务区」两条 widget 用例。
+  - `flutter analyze` No issues，`flutter test` **584 全过**。
+
+**安装**：下载 `dsh-pocket-1.18.0-73.apk`，`adb install -r` 覆盖安装即可（签名不变）。
+
 ## 2026-12-07（App 里选目录新建的会话没有归属，置顶后从列表里消失）
 
 ### app 1.17.2+72
