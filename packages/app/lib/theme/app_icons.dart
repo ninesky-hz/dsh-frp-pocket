@@ -104,6 +104,9 @@ abstract final class AppIcons {
   static const IconData label = CupertinoIcons.tag;
   static const IconData lock = CupertinoIcons.lock;
 
+  /// 会话模型选择入口：闪电，跟「智能/算力」一个调子。
+  static const IconData model = CupertinoIcons.bolt;
+
   // ------------------------------------------------------------------ 外观
   static const IconData themeSystem = CupertinoIcons.circle_lefthalf_fill;
   static const IconData themeLight = CupertinoIcons.sun_max;

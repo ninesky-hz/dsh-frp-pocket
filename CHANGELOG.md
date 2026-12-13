@@ -1,3 +1,24 @@
+## 2026-12-13（App 会话页「更多」菜单可选模型）
+
+### app 1.19.0+74
+
+**症状**：想给某条会话换个模型跑，只能回到宿主的网页界面去点；手机端「更多」菜单里只有人格预设，模型这条路由完全暴露不出来。
+
+- **根因**：宿主已经提供 `session/modelCatalog` 与 `session/selectModel` 两个 RPC，`session/list` 的投影里也带了 `projections.values.modelSelection`（`next` / `lastUsed`），但 App 既没接这两个 RPC，也没解析投影。
+
+- **改法**：
+  - 新增 `packages/app/lib/models/model_catalog.dart`：`ModelSelection` / `ModelCatalog` / `ModelGroup` / `ModelInfo` / `ReasoningEffort` / `ModelFailure`，容错解析目录回包。
+  - `packages/app/lib/services/dsh_remote.dart`：新增 `modelCatalog()`（`session/modelCatalog`）与 `selectModel()`（`session/selectModel`）。
+  - `packages/app/lib/models/session_summary.dart`：新增 `modelSelection` 字段（`next` 优先、退回 `lastUsed`）。
+  - `packages/app/lib/screens/session_chat_screen.dart`：「更多」菜单新增「模型」入口（目录拉不到时隐藏），模型弹窗按 provider 分组列模型、当前项打勾、失败 provider 单独列出；带推理强度的模型先弹强度子面板（含「跟随默认」），选完乐观写回、失败回滚并提示宿主原因。
+  - `packages/app/lib/theme/app_icons.dart`：新增 `AppIcons.model`。
+- 测试：
+  - 新增 `test/model_catalog_test.dart`（7 条解析用例）、`test/session_chat_model_test.dart`（7 条交互用例）。
+  - `test/session_summary_test.dart` 补 `modelSelection` 的 `next` / `lastUsed` 回退与断言。
+  - `flutter analyze` No issues，`flutter test` **599 全过**。
+
+**安装**：下载 `dsh-pocket-1.19.0-74.apk`，`adb install -r` 覆盖安装即可（签名不变）。
+
 ## 2026-12-13（App 会话列表显示 DSH 任务清单）
 
 ### app 1.18.0+73

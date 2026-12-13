@@ -1,3 +1,5 @@
+import 'model_catalog.dart';
+
 /// 会话标题缺失时的兜底文案。
 const String kUntitledSession = '未命名会话';
 
@@ -24,6 +26,7 @@ class SessionSummary {
     this.subagentLabel,
     this.permission,
     this.agentPreset,
+    this.modelSelection,
   });
 
   /// 容错解析：任何字段缺失或类型不符都退回默认值，不抛异常。
@@ -33,6 +36,10 @@ class SessionSummary {
     final usage = _asMap(values['tokenUsage']);
     final goalProjection = _asMap(values['goal']);
     final goal = _asMap(goalProjection['goal']);
+    final modelProjection = _asMap(values['modelSelection']);
+    final modelSelection =
+        ModelSelection.tryParse(modelProjection['next']) ??
+        ModelSelection.tryParse(modelProjection['lastUsed']);
 
     return SessionSummary(
       sessionId: _asText(json['sessionId']) ?? '',
@@ -53,6 +60,7 @@ class SessionSummary {
       subagentLabel: _asText(_asMap(values['subagent'])['label']),
       permission: _asText(_asMap(values['permissions'])['currentValue']),
       agentPreset: _asText(values['agentPreset']),
+      modelSelection: modelSelection,
     );
   }
 
@@ -119,6 +127,13 @@ class SessionSummary {
   /// 应当把人格入口藏起来。
   final String? agentPreset;
 
+  /// 会话下一轮要用的模型选择（`projections.values.modelSelection.next` 优先，
+  /// 退回 `lastUsed`；两者都没有时为 null = 跟随部署默认）。
+  ///
+  /// 为 null 不代表主机没装模型选择服务——一条从没显式选过模型的会话也是
+  /// null。是否显示入口应以「模型目录能不能拉到」为准，而不是这个字段。
+  final ModelSelection? modelSelection;
+
   /// 列表/状态条上该显示的名字：优先派工时起的 label。
   String get displayTitle => subagentLabel ?? title;
 
@@ -164,6 +179,7 @@ class SessionSummary {
     subagentLabel: subagentLabel,
     permission: permission,
     agentPreset: agentPreset,
+    modelSelection: modelSelection,
   );
 
   /// `projections.values` 这一层在不同 DSH 版本里可能被省略，两种都认。

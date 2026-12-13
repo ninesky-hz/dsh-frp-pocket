@@ -15,6 +15,7 @@ import '../models/dsh_queue.dart';
 import '../models/dsh_skill.dart';
 import '../models/host.dart';
 import '../models/host_event.dart';
+import '../models/model_catalog.dart';
 import '../models/outbox.dart';
 import '../models/permission_option.dart';
 import '../models/prompt_image.dart';
@@ -399,6 +400,15 @@ class _SessionChatScreenState extends State<SessionChatScreen>
   int _presetAttempts = 0;
   Timer? _presetRetry;
 
+  /// 这台主机上可选的模型目录；空表 = 还没拉过，或这台主机没有模型服务。
+  ModelCatalog _modelCatalog = const ModelCatalog.empty();
+
+  /// 这个会话下一轮要用的模型；null = 跟随部署默认。
+  ModelSelection? _modelSelection;
+
+  /// 正在写回模型：期间入口显示转圈，避免连点发两次选择。
+  bool _modelBusy = false;
+
   /// 这一帧的行快照与 key→下标，sliver 构建器和锚点计算共用同一份。
   List<ChatMessage> _rows = const <ChatMessage>[];
   Map<String, int> _index = const <String, int>{};
@@ -451,6 +461,10 @@ class _SessionChatScreenState extends State<SessionChatScreen>
     if (_permission == null) unawaited(_hydratePermission());
     _agentPreset = widget.session.agentPreset;
     if (_agentPreset == null) unawaited(_hydrateAgentPreset());
+    _modelSelection = widget.session.modelSelection;
+    // 目录是全局的，不依赖这个会话进没进列表；进页就拉一次，好让入口自己亮
+    // 起来（宿主没装模型服务时拉不到，入口就保持隐藏）。
+    unawaited(_ensureModelCatalog());
     _input.addListener(_onDraftChanged);
     // 这一页自己就盯着这一轮：全局那份接手交给它也没用了，还会撞成两条提醒。
     TurnWatch.instance.dropAdopted(sessionId: widget.session.sessionId);
@@ -2180,6 +2194,315 @@ class _SessionChatScreenState extends State<SessionChatScreen>
     await _setAgentPreset(picked);
   }
 
+  /// 「跟随默认」推理强度的哨兵返回值；不是真的 effort id（\u0000 开头的 id
+  /// 任何 provider 都不会用），用来区分「用户选了默认」和「用户取消了面板」。
+  static const String _kDefaultEffort = '\u0000default';
+
+  /// 拉一次模型目录；已经拉过就不重复。返回这份目录（空表 = 主机没有模型服务）。
+  Future<ModelCatalog> _ensureModelCatalog() async {
+    if (_modelCatalog.isNotEmpty) return _modelCatalog;
+    final catalog = await _remote.modelCatalog();
+    if (!mounted || _disposed) return _modelCatalog;
+    if (_modelCatalog.isEmpty && catalog.isNotEmpty) {
+      setState(() => _modelCatalog = catalog);
+    }
+    return _modelCatalog;
+  }
+
+  /// 写回模型：乐观更新入口，失败退回原值并把宿主的话原样告诉用户。
+  Future<void> _setModel(ModelSelection selection) async {
+    final previous = _modelSelection;
+    if (selection.sameAs(previous) || _modelBusy) return;
+    setState(() {
+      _modelSelection = selection;
+      _modelBusy = true;
+    });
+    try {
+      final committed = await _remote.selectModel(
+        widget.session.sessionId,
+        selection,
+      );
+      if (!mounted) return;
+      // 宿主可能归一化成别名/默认值，以它为准。
+      if (!committed.sameAs(selection)) {
+        setState(() => _modelSelection = committed);
+      }
+      _toast('模型已切到${_modelLabel(committed)}');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _modelSelection = previous);
+      _toast('切换模型失败：${_permissionErrorText(error)}');
+    } finally {
+      if (mounted) setState(() => _modelBusy = false);
+    }
+  }
+
+  /// 「provider · model · effort」三段拼成的展示标签；认不出的退机器名。
+  String _modelLabel(ModelSelection selection) {
+    final group = _modelCatalog.groupById(selection.provider);
+    final model = _modelCatalog.findModel(selection.provider, selection.model);
+    final effortText = selection.reasoningEffort == null
+        ? ''
+        : ' · ${_effortLabel(model, selection.reasoningEffort!)}';
+    return '${group?.name ?? selection.provider} · ${model?.label ?? selection.model}$effortText';
+  }
+
+  /// 一档推理强度的展示名：目录里认得的用宿主给的，认不得的退机器 id。
+  String _effortLabel(ModelInfo? model, String effortId) {
+    for (final effort in model?.reasoningEfforts ?? const <ReasoningEffort>[]) {
+      if (effort.id == effortId) return effort.label;
+    }
+    return effortId;
+  }
+
+  /// 菜单里那一行模型入口：会话没有模型投影、目录也拉不到时整块不出现。
+  Widget _buildModelEntry(ThemeData theme, BuildContext sheetContext) {
+    final value = _modelSelection;
+    if (value == null && _modelCatalog.isEmpty) return const SizedBox.shrink();
+    return ListTile(
+      key: const ValueKey<String>('model-entry'),
+      leading: Icon(AppIcons.model, color: theme.colorScheme.primary),
+      title: const Text('模型'),
+      subtitle: Text(
+        value == null ? '点开选择这个会话下一轮用哪个模型' : _modelLabel(value),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: _modelBusy
+          ? const SizedBox(
+              width: AppIcons.inline,
+              height: AppIcons.inline,
+              child: CircularProgressIndicator(strokeWidth: 1.6),
+            )
+          : const Icon(AppIcons.forward),
+      onTap: _modelBusy
+          ? null
+          : () => Navigator.of(sheetContext).pop('model'),
+    );
+  }
+
+  /// 模型选择弹窗：组头 = provider 路由，条目 = 模型；带推理强度的模型点开
+  /// 再挑一档。选完立刻写回，取消则什么都不动。
+  Future<void> _showModelSheet() async {
+    if (_modelBusy) return;
+    var catalog = _modelCatalog;
+    if (catalog.isEmpty) {
+      catalog = await _ensureModelCatalog();
+      if (!mounted || _disposed) return;
+      if (catalog.isEmpty) {
+        _toast('这台主机没有可选的模型');
+        return;
+      }
+    }
+    final current = _modelSelection;
+    final picked = await showModalBottomSheet<ModelSelection>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        final maxHeight = MediaQuery.of(sheetContext).size.height * 0.8;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                  child: Text('模型', style: theme.textTheme.titleMedium),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(
+                    '选择这个会话下一轮要用的模型；换完立刻生效，不影响已经跑起来的那一轮。',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                Flexible(
+                  child: ListView(
+                    key: const ValueKey<String>('model-sheet-list'),
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.only(bottom: 8),
+                    children: <Widget>[
+                      for (final group in catalog.groups) ...<Widget>[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                          child: Text(
+                            group.name,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        for (final model in group.models)
+                          ListTile(
+                            key: ValueKey<String>(
+                              'model.${group.id}.${model.id}',
+                            ),
+                            leading: Icon(
+                              _sameRoute(current, group.id, model.id)
+                                  ? AppIcons.check
+                                  : AppIcons.model,
+                              color: _sameRoute(current, group.id, model.id)
+                                  ? theme.colorScheme.primary
+                                  : theme.colorScheme.onSurfaceVariant,
+                            ),
+                            title: Text(model.label),
+                            subtitle: model.description == null
+                                ? null
+                                : Text(
+                                    model.description!,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                            trailing: model.hasReasoning
+                                ? const Icon(AppIcons.forward)
+                                : null,
+                            onTap: () =>
+                                _pickModel(sheetContext, group, model, current),
+                          ),
+                      ],
+                      if (catalog.failures.isNotEmpty) ...<Widget>[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                          child: Text(
+                            '不可用',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        for (final failure in catalog.failures)
+                          ListTile(
+                            key: ValueKey<String>(
+                              'model-failure.${failure.id}',
+                            ),
+                            leading: const Icon(AppIcons.error),
+                            title: Text(failure.label),
+                            subtitle: failure.message == null
+                                ? null
+                                : Text(
+                                    failure.message!,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (picked == null || !mounted || _disposed) return;
+    await _setModel(picked);
+  }
+
+  /// 挑一个模型：没有推理强度直接弹出；有的话先选强度，再带着强度一起弹出。
+  Future<void> _pickModel(
+    BuildContext sheetContext,
+    ModelGroup group,
+    ModelInfo model,
+    ModelSelection? current,
+  ) async {
+    String? effort;
+    if (model.hasReasoning) {
+      effort = await _showEffortSheet(sheetContext, model, current);
+      if (effort == null) return; // 强度面板被取消，别急着选模型。
+    }
+    if (!sheetContext.mounted) return;
+    Navigator.of(sheetContext).pop(
+      ModelSelection(
+        provider: group.id,
+        model: model.id,
+        reasoningEffort: effort == _kDefaultEffort ? null : effort,
+      ),
+    );
+  }
+
+  /// 推理强度子面板：返回选中的 effort id；「跟随默认」返回 [_kDefaultEffort]；
+  /// 取消返回 null。
+  Future<String?> _showEffortSheet(
+    BuildContext sheetContext,
+    ModelInfo model,
+    ModelSelection? current,
+  ) {
+    final theme = Theme.of(sheetContext);
+    final defaultLabel = model.defaultEffort == null
+        ? '跟随默认'
+        : '跟随默认（${_effortLabel(model, model.defaultEffort!)}）';
+    return showModalBottomSheet<String>(
+      context: sheetContext,
+      showDragHandle: true,
+      builder: (effortContext) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                child: Text(model.label, style: theme.textTheme.titleMedium),
+              ),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.only(bottom: 8),
+                  children: <Widget>[
+                    ListTile(
+                      key: const ValueKey<String>('model-effort.default'),
+                      leading: Icon(
+                        current == null || current.reasoningEffort == null
+                            ? AppIcons.check
+                            : AppIcons.model,
+                        color: current == null || current.reasoningEffort == null
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                      title: Text(defaultLabel),
+                      onTap: () =>
+                          Navigator.of(effortContext).pop(_kDefaultEffort),
+                    ),
+                    for (final effort in model.reasoningEfforts)
+                      ListTile(
+                        key: ValueKey<String>('model-effort.${effort.id}'),
+                        leading: Icon(
+                          current?.reasoningEffort == effort.id
+                              ? AppIcons.check
+                              : AppIcons.model,
+                          color: current?.reasoningEffort == effort.id
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                        title: Text(effort.label),
+                        subtitle: effort.description == null
+                            ? null
+                            : Text(
+                                effort.description!,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                        onTap: () => Navigator.of(effortContext).pop(effort.id),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// 当前选择是不是这一条 provider+model 路由（推理强度不参与判定）。
+  static bool _sameRoute(ModelSelection? current, String provider, String model) =>
+      current != null && current.provider == provider && current.model == model;
+
   /// 状态条：子智能体数量 / 谁在跑。
   ///
   /// 没有子智能体时整条不出现——大多数会话是一个人在跟自己说话。
@@ -2827,6 +3150,7 @@ class _SessionChatScreenState extends State<SessionChatScreen>
               const Divider(height: 1),
               _buildPermissionEntry(theme, sheetContext),
               _buildPresetEntry(theme, sheetContext),
+              _buildModelEntry(theme, sheetContext),
               ListTile(
                 leading: const Icon(AppIcons.copy),
                 title: const Text('复制会话 ID'),
@@ -2850,6 +3174,8 @@ class _SessionChatScreenState extends State<SessionChatScreen>
         await _showPermissionSheet();
       case 'preset':
         await _showPresetSheet();
+      case 'model':
+        await _showModelSheet();
       case 'cancel':
         await _cancelTurn();
     }

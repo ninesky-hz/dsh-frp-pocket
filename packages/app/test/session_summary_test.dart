@@ -43,6 +43,18 @@ Map<String, Object?> _fullItem() => <String, Object?>{
         'createdAt': 1794478000000,
         'updatedAt': 1794478160593,
       },
+      'modelSelection': <String, Object?>{
+        'lastUsed': <String, Object?>{
+          'provider': 'deepseek',
+          'model': 'deepseek-chat',
+          'reasoningEffort': 'low',
+        },
+        'next': <String, Object?>{
+          'provider': 'deepseek',
+          'model': 'deepseek-reasoner',
+          'reasoningEffort': 'high',
+        },
+      },
     },
   },
 };
@@ -150,6 +162,10 @@ void main() {
       expect(summary.goalBlockedReason, '等待用户回答 questions.jsonl');
       expect(summary.hasGoal, isTrue);
       expect(summary.goalPhaseLabel, '已受阻');
+      // 模型选择：`next` 优先于 `lastUsed`。
+      expect(summary.modelSelection?.provider, 'deepseek');
+      expect(summary.modelSelection?.model, 'deepseek-reasoner');
+      expect(summary.modelSelection?.reasoningEffort, 'high');
     });
 
     test('缺 title 时退回 cwd 的最后一段', () {
@@ -173,6 +189,28 @@ void main() {
       expect(summary.goalRoundsStarted, 0);
       expect(summary.goalMaxRounds, 0);
       expect(summary.goalBlockedReason, isNull);
+      expect(summary.modelSelection, isNull);
+    });
+
+    test('modelSelection 没有 next 时退回 lastUsed', () {
+      final summary = SessionSummary.fromJson(<String, Object?>{
+        'sessionId': 'session-model-fallback',
+        'projections': <String, Object?>{
+          'values': <String, Object?>{
+            'modelSelection': <String, Object?>{
+              'lastUsed': <String, Object?>{
+                'provider': 'anthropic',
+                'model': 'claude-sonnet',
+              },
+              'next': null,
+            },
+          },
+        },
+      });
+
+      expect(summary.modelSelection?.provider, 'anthropic');
+      expect(summary.modelSelection?.model, 'claude-sonnet');
+      expect(summary.modelSelection?.reasoningEffort, isNull);
     });
 
     test('连 cwd 都没有时用「未命名会话」', () {

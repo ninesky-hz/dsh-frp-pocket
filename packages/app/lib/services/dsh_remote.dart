@@ -13,6 +13,7 @@ import '../models/agent_preset_option.dart';
 import '../models/dsh_queue.dart';
 import '../models/dsh_skill.dart';
 import '../models/host.dart';
+import '../models/model_catalog.dart';
 import '../models/host_event.dart';
 import '../models/permission_option.dart';
 import '../models/prompt_image.dart';
@@ -547,6 +548,37 @@ class DshRemote {
       'agentPreset': preset,
     });
     return value.trim().isEmpty ? preset : value;
+  }
+
+  /// 这台主机上可选的模型目录（`session/modelCatalog`，无参数、不需要 scope）。
+  ///
+  /// 宿主没装模型选择服务时 RPC 会直接失败，或者 `groups` 为空——两种情况都
+  /// 返回空表，让界面把入口藏起来。[defaultSelection] 是部署默认。
+  Future<ModelCatalog> modelCatalog() async {
+    try {
+      final Map<String, Object?> value = await call<Map<String, Object?>>(
+        'session/modelCatalog',
+        const <String, Object?>{},
+      );
+      return ModelCatalog.fromJson(value);
+    } on Object {
+      return const ModelCatalog.empty();
+    }
+  }
+
+  /// 切换会话的模型：`session/selectModel`。
+  ///
+  /// 返回宿主归一化后的实际选择（provider/model/effort 可能被换成别名或默认值），
+  /// 解析不出来时退回入参，别让一次成功的写回因为回包形状变了而报错。
+  Future<ModelSelection> selectModel(
+    String sessionId,
+    ModelSelection selection,
+  ) async {
+    final value = await call<Map<String, Object?>>(
+      'session/selectModel',
+      <String, Object?>{'sessionId': sessionId, ...selection.args},
+    );
+    return ModelSelection.tryParse(value['selected']) ?? selection;
   }
 
   /// 发一条消息。返回本次的 requestId（同 id 重试是幂等的）。
