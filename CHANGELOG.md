@@ -1,3 +1,21 @@
+## 2026-12-17（App 端思考过程支持翻译）
+
+### app 1.21.0+76
+
+**症状**：App 端展开「思考」时只能看原文；英文等非中文思考没有翻译入口，PC 端的「查看译文」体验在手机上缺失。
+
+- **根因**：App 此前未接入宿主思考翻译实验包的 `cotTranslation/limits` 与 `cotTranslation/translate` RPC，思考面板也只渲染原文。
+- **改法**：
+  - 新增 `packages/app/lib/models/cot_translation.dart`：`CotTranslationSnapshot` / `CotTranslationPreferences` 解析，`reasoningTranslationFragments` 按宿主上限分片并保留空白，`isMostlyChinese` 判断是否需要翻译。
+  - `packages/app/lib/services/dsh_remote.dart`：新增 `cotTranslationLimits()` 与 `cotTranslate()`。
+  - `packages/app/lib/screens/session_chat_screen.dart`：进页读取宿主翻译能力；把当前会话 ID 和思考翻译回调传给气泡。
+  - `packages/app/lib/widgets/chat/chat_bubbles.dart`、`packages/app/lib/widgets/chat/chat_note_sheet.dart`：非中文思考展开面板新增「翻译」入口，支持查看译文/查看原文、失败保留原文并重试；工具参数与已是中文的思考不显示入口。
+- 测试：新增 `test/cot_translation_test.dart`（6 条）、`test/chat_note_translation_test.dart`（5 条）；`flutter analyze` No issues，`flutter test` 614 全过。
+
+**安装**：下载 `dsh-pocket-1.21.0-76.apk`，`adb install -r` 覆盖安装即可（签名不变）。
+
+---
+
 ## 2026-12-13（会话页显示 DSH 任务清单）
 
 ### app 1.20.0+75

@@ -93,6 +93,7 @@ class MessageBubble extends StatelessWidget {
     required this.localBytesOf,
     this.typing = false,
     this.onSelectionChanged,
+    this.onTranslateReasoning,
   });
 
   final ChatMessage message;
@@ -116,6 +117,9 @@ class MessageBubble extends StatelessWidget {
   /// 选字状态变化（落点、扩展、收起）。聊天列表据此在选字期间冻住滚动，
   /// 否则长按之后想微调选区，一动就把整条列表带着滑走。
   final ValueChanged<TextSelection>? onSelectionChanged;
+
+  /// 展开思考面板时把非中文原文翻成中文；null = 宿主没开翻译能力。
+  final NoteTranslator? onTranslateReasoning;
 
   /// 气泡正文：agent 的话按 markdown 渲染，自己发的话原样贴。
   ///
@@ -295,6 +299,7 @@ class MessageBubble extends StatelessWidget {
                   // 「回答结束后收起工作步骤」）；还在流式的那一轮、以及整轮
                   // 还没跑完的那一轮保持展开。
                   foldWhenDone: message.foldNotes && !message.streaming,
+                  onTranslateReasoning: onTranslateReasoning,
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: foreground.withValues(alpha: 0.7),
                   ),
@@ -841,6 +846,7 @@ class NotesLine extends StatefulWidget {
     required this.notes,
     required this.style,
     this.foldWhenDone = false,
+    this.onTranslateReasoning,
   });
 
   final List<ChatNote> notes;
@@ -848,6 +854,9 @@ class NotesLine extends StatefulWidget {
 
   /// 这一轮已经结束（durable 消息）：按设置把过程折成一行。
   final bool foldWhenDone;
+
+  /// 展开思考时把非中文内容翻成中文；null = 不显示翻译入口。
+  final NoteTranslator? onTranslateReasoning;
 
   @override
   State<NotesLine> createState() => _NotesLineState();
@@ -1020,7 +1029,13 @@ class _NotesLineState extends State<NotesLine> {
     return GestureDetector(
       key: ValueKey<String>('note-row.$index'),
       behavior: HitTestBehavior.opaque,
-      onTap: () => showChatNoteSheet(context, note),
+      onTap: () => showChatNoteSheet(
+        context,
+        note,
+        translate: note.kind == ChatNoteKind.reasoning
+            ? widget.onTranslateReasoning
+            : null,
+      ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: kNoteRowMinHeight),
         child: Padding(

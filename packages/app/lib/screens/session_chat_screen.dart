@@ -11,6 +11,7 @@ import '../app_scope.dart';
 import '../data/settings_store.dart';
 import '../models/agent_preset_option.dart';
 import '../models/assistant_draft.dart';
+import '../models/cot_translation.dart';
 import '../models/dsh_queue.dart';
 import '../models/dsh_skill.dart';
 import '../models/host.dart';
@@ -416,6 +417,9 @@ class _SessionChatScreenState extends State<SessionChatScreen>
   /// 任务清单是否收起；默认收起，和 PC 端一致。
   bool _todosCollapsed = true;
 
+  /// 宿主已启用的思考翻译偏好与文本上限；null = 没开翻译实验包，入口不出现。
+  CotTranslationSnapshot? _cotTranslation;
+
   /// 这一帧的行快照与 key→下标，sliver 构建器和锚点计算共用同一份。
   List<ChatMessage> _rows = const <ChatMessage>[];
   Map<String, int> _index = const <String, int>{};
@@ -472,6 +476,8 @@ class _SessionChatScreenState extends State<SessionChatScreen>
     // 目录是全局的，不依赖这个会话进没进列表；进页就拉一次，好让入口自己亮
     // 起来（宿主没装模型服务时拉不到，入口就保持隐藏）。
     unawaited(_ensureModelCatalog());
+    // 宿主装了思考翻译实验包才显示「翻译」入口；没装就静默保持隐藏。
+    unawaited(_loadCotTranslation());
     // `todos` 被从 `session/list` 摘要里排除，进页补拉一次；follow 快照到了
     // 会再覆盖一次，但那一步可能晚到。
     unawaited(_loadTodos());
@@ -2518,6 +2524,52 @@ class _SessionChatScreenState extends State<SessionChatScreen>
   static bool _sameRoute(ModelSelection? current, String provider, String model) =>
       current != null && current.provider == provider && current.model == model;
 
+  /// 查宿主是否启用了思考翻译，并记下它的偏好与单次文本上限。
+  Future<CotTranslationSnapshot?> _loadCotTranslation() async {
+    final current = _cotTranslation;
+    if (current != null) return current;
+    final snapshot = await _remote.cotTranslationLimits();
+    if (!mounted || _disposed) return snapshot;
+    if (snapshot != null) {
+      setState(() => _cotTranslation = snapshot);
+    }
+    return snapshot;
+  }
+
+  /// 把一段思考翻译成中文：按宿主的偏好和上限分片，顺序调用后原样拼回空白。
+  Future<String> _translateReasoning(String text) async {
+    var snapshot = _cotTranslation;
+    snapshot ??= await _loadCotTranslation();
+    if (snapshot == null) {
+      throw const DshApiException('translation_unavailable', '当前宿主未启用思考翻译');
+    }
+    final preferences = snapshot.preferences;
+    final targetLanguage = preferences.targetLanguage == 'auto'
+        ? 'zh'
+        : preferences.targetLanguage;
+    final fragments = reasoningTranslationFragments(
+      text,
+      snapshot.maxTextChars,
+    );
+    final out = StringBuffer();
+    for (final fragment in fragments) {
+      if (fragment.text.trim().isEmpty) {
+        out.write(fragment.text);
+      } else {
+        out.write(
+          await _remote.cotTranslate(
+            text: fragment.text,
+            provider: preferences.provider,
+            targetLanguage: targetLanguage,
+            sessionId: widget.session.sessionId,
+          ),
+        );
+      }
+      out.write(fragment.suffix);
+    }
+    return out.toString();
+  }
+
   /// 拉一次这个会话的任务清单（冷启动没有 follow 快照时用）。
   Future<void> _loadTodos() async {
     final todos = await _remote.todosOf(widget.session.sessionId);
@@ -4156,6 +4208,9 @@ class _SessionChatScreenState extends State<SessionChatScreen>
               imageBytes: _imageBytes,
               localBytesOf: _localBytesOf,
               onSelectionChanged: _onBubbleSelection,
+              onTranslateReasoning: _cotTranslation == null
+                  ? null
+                  : _translateReasoning,
             ),
     );
   }

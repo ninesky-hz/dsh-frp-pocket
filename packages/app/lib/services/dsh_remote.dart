@@ -10,6 +10,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/agent_preset_option.dart';
+import '../models/cot_translation.dart';
 import '../models/dsh_queue.dart';
 import '../models/dsh_skill.dart';
 import '../models/host.dart';
@@ -599,6 +600,47 @@ class DshRemote {
     } on Object {
       return const <TodoItem>[];
     }
+  }
+
+  /// 宿主思考翻译的当前偏好与单次文本上限（`cotTranslation/limits`）。
+  ///
+  /// 宿主没装/没启用翻译实验包时这个 RPC 会失败，返回 null，界面不显示
+  /// 翻译入口——和模型目录不支持时隐藏入口一个思路。
+  Future<CotTranslationSnapshot?> cotTranslationLimits() async {
+    try {
+      final Map<String, Object?> value = await call<Map<String, Object?>>(
+        'cotTranslation/limits',
+        const <String, Object?>{},
+      );
+      return CotTranslationSnapshot.tryParse(value);
+    } on Object {
+      return null;
+    }
+  }
+
+  /// 翻译一段思考文本（`cotTranslation/translate`）。
+  ///
+  /// 传 [sessionId] 后宿主会把这次请求与结果记进该会话日志，重新展开时
+  /// 可以直接复用已保存译文。返回译文纯文本。
+  Future<String> cotTranslate({
+    required String text,
+    required String provider,
+    required String targetLanguage,
+    String? sessionId,
+    String? sourceLanguage,
+  }) async {
+    return call<String>(
+      'cotTranslation/translate',
+      <String, Object?>{
+        'request': <String, Object?>{
+          'text': text,
+          'targetLanguage': targetLanguage,
+          'provider': provider,
+          'sourceLanguage': ?sourceLanguage,
+          'sessionId': ?sessionId,
+        },
+      },
+    );
   }
 
   /// 发一条消息。返回本次的 requestId（同 id 重试是幂等的）。
