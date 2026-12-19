@@ -1,3 +1,17 @@
+## 2026-12-19（修复 App 切换模型失败）
+
+### app 1.21.1+77
+
+**症状**：App 里切换会话模型时提示「切换模型失败：session/selectModel: args fields do not match the descriptor: missing "request"; unexpected "sessionId", "provider", "model", "reasoningEffort"」。
+
+- **根因**：`DshRemote.selectModel()` 把 `sessionId`、`provider`、`model`、`reasoningEffort` 平铺在 `args` 顶层，而宿主远程方法的入参是单个 `request` 对象，网关校验 descriptor 时直接拒绝。
+- **改法**：`packages/app/lib/services/dsh_remote.dart` 的 `selectModel()` 将参数包进 `request`，与其他 RPC 保持一致；`packages/app/test/dsh_remote_test.dart` 新增回归测试，断言 `payload.args` 形状为 `{'request': {...}}`。
+- 测试：`flutter analyze packages/app` No issues；`flutter test` 615 全过（含新增用例）。
+
+**安装**：下载 `dsh-pocket-1.21.1-77.apk`，`adb install -r` 覆盖安装即可（签名不变）。
+
+---
+
 ## 2026-12-17（App 端思考过程支持翻译）
 
 ### app 1.21.0+76

@@ -578,7 +578,9 @@ class DshRemote {
   ) async {
     final value = await call<Map<String, Object?>>(
       'session/selectModel',
-      <String, Object?>{'sessionId': sessionId, ...selection.args},
+      <String, Object?>{
+        'request': <String, Object?>{'sessionId': sessionId, ...selection.args},
+      },
     );
     return ModelSelection.tryParse(value['selected']) ?? selection;
   }

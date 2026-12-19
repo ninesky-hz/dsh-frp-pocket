@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dsh_frp_app/models/host.dart';
+import 'package:dsh_frp_app/models/model_catalog.dart';
 import 'package:dsh_frp_app/services/dsh_api.dart';
 import 'package:dsh_frp_app/services/dsh_remote.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -403,6 +404,53 @@ void main() {
         }).kind,
         DshFrameKind.unknown,
       );
+    });
+  });
+
+  group('DshRemote 模型选择', () {
+    test('selectModel 把 request 放进 args，与宿主 descriptor 对齐', () async {
+      final requests = <http.Request>[];
+      final remote = DshRemote(
+        host: _host,
+        api: _FakeApi(),
+        client: _clientThat(
+          requests.add,
+          () => <String, Object?>{
+            'selected': <String, Object?>{
+              'provider': 'provider-a',
+              'model': 'model-a',
+              'reasoningEffort': 'high',
+            },
+          },
+        ),
+      );
+
+      final selected = await remote.selectModel(
+        'session-1',
+        const ModelSelection(
+          provider: 'provider-a',
+          model: 'model-a',
+          reasoningEffort: 'high',
+        ),
+      );
+
+      expect(selected.provider, 'provider-a');
+      expect(selected.model, 'model-a');
+      expect(selected.reasoningEffort, 'high');
+      expect(requests, hasLength(1));
+      expect(requests.single.url.path, '/api/session/selectModel');
+
+      final body = jsonDecode(requests.single.body) as Map<String, Object?>;
+      final payload = body['payload'] as Map<String, Object?>;
+      expect(payload['args'], <String, Object?>{
+        'request': <String, Object?>{
+          'sessionId': 'session-1',
+          'provider': 'provider-a',
+          'model': 'model-a',
+          'reasoningEffort': 'high',
+        },
+      });
+      remote.dispose();
     });
   });
 }
