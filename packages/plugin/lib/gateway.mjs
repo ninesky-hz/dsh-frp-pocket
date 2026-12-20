@@ -14,6 +14,7 @@ import net from 'node:net';
 import { constants as zlibConstants, createBrotliCompress, createGzip } from 'node:zlib';
 
 import { FsBrowseError, listDir, makeDir } from './fs-browse.mjs';
+import { applyUpstreamAuth } from './upstream-auth.mjs';
 
 export const API_PREFIX = '/frp-pocket/api';
 export const COOKIE_NAME = 'frp_auth';
@@ -400,6 +401,7 @@ function createUpstreamProbe(upstream) {
  * @param {string} [opts.version]       插件版本
  * @param {string} [opts.dshVersion]    DSH 版本（info 用）
  * @param {() => string} [opts.launchToken]  DSH launch token 提供者
+ * @param {{header:string,value:string}|null} [opts.upstreamAuth]  rc.4 网关→上游认证头
  * @param {object} [opts.frpc]          frpc 管理器（health 用）
  * @param {object} [opts.restart]       重启控制器（/api/dsh/restart 用，可为 null）
  * @param {object} [opts.log]
@@ -413,6 +415,7 @@ export function createGateway({
   version = '0.2.0',
   dshVersion = '',
   launchToken = () => '',
+  upstreamAuth = null,
   frpc = null,
   restart = null,
   log = console,
@@ -776,7 +779,7 @@ export function createGateway({
   // ---- 反向代理 ----
 
   function proxyHttp(req, res, cfg) {
-    const headers = loopbackAuthority({ ...req.headers }, upstream);
+    const headers = applyUpstreamAuth(loopbackAuthority({ ...req.headers }, upstream), upstreamAuth);
     if (injectHtml && isHtmlRequest(req)) headers['accept-encoding'] = 'identity';
 
     const launchTok = (typeof launchToken === 'function' ? launchToken() : '') || '';
@@ -964,7 +967,7 @@ export function createGateway({
       socket.destroy();
       return;
     }
-    const headers = loopbackAuthority({ ...req.headers }, upstream);
+    const headers = applyUpstreamAuth(loopbackAuthority({ ...req.headers }, upstream), upstreamAuth);
     const proxyReq = http.request({
       host: upstream.host,
       port: upstream.port,

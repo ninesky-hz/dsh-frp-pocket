@@ -1,0 +1,133 @@
+// DSH 上游认证适配：0.2.2 的 launch token 与 0.3.0-rc.4 的 authentication provider
+//
+// rc.4 起 Connection 不再暴露 authenticatedUrl / requestRejection：
+//   - 首屏换 cookie 的 launch token 挪进了 @deepseek-ai/dsh-host-authentication-token；
+//   - WebRoute 默认 auth=required，请求要先过 webserver/authorize →
+//     connection.admit → connection.authentication 里注册的 provider。
+// 所以插件自己签发一枚进程内随机 secret，只放在网关 → 127.0.0.1 上游的请求头里，
+// 通过 connection.authentication.register 把它认成 owner Peer。
+// 旧版 DSH 没有 authentication / createPeer 时返回 null，网关照旧走 launch token。
+
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+
+/** 网关发往 DSH 网关插件/WebServer 的认证头（仅本机回环，不进浏览器）。 */
+export const GATEWAY_AUTH_HEADER = 'x-dsh-pocket-gateway';
+
+function headerValue(headers, name) {
+  if (!headers) return undefined;
+  // rc.4 的 ConnectionTrustRequest.headers 可能是 Fetch Headers，也可能是 node:http 的普通对象
+  if (typeof headers.get === 'function') {
+    try {
+      const v = headers.get(name);
+      return v ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof headers !== 'object') return undefined;
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === name);
+  if (key === undefined) return undefined;
+  const value = headers[key];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function safeEqual(a, b) {
+  // 先做定长摘要再比较：长度不同也不提前返回，避免按长度/前缀泄漏时序
+  const ha = createHash('sha256').update(String(a)).digest();
+  const hb = createHash('sha256').update(String(b)).digest();
+  return timingSafeEqual(ha, hb);
+}
+
+/**
+ * rc.4：注册本插件的认证 provider。返回 `{ header, value, peer, dispose }`；
+ * 旧版 DSH（没有 connection.authentication.register / connection.createPeer）返回 null。
+ *
+ * @param {object} ctx plugin context（需有 ctx.connection）
+ * @param {{ log?: { warn?: Function } }} [opts]
+ */
+export function installUpstreamAuth(ctx, { log } = {}) {
+  const connection = ctx?.connection;
+  const authentication = connection?.authentication;
+  if (typeof authentication?.register !== 'function' || typeof connection?.createPeer !== 'function') {
+    return null;
+  }
+  const value = randomBytes(32).toString('hex');
+  let peer = null;
+  let unregister = null;
+  try {
+    peer = connection.createPeer({ principal: { kind: 'owner' } });
+    unregister = authentication.register({
+      authenticate(request) {
+        const got = headerValue(request?.headers, GATEWAY_AUTH_HEADER);
+        if (typeof got !== 'string' || !safeEqual(got, value)) return undefined;
+        return peer.signal?.aborted ? undefined : peer;
+      },
+    });
+  } catch (err) {
+    // 注册失败不拖垮插件：网关还会起，但 rc.4 上游请求会 401；日志里留下线索
+    try {
+      const r = unregister?.();
+      if (r && typeof r.then === 'function') r.catch(() => {});
+    } catch {
+      /* 注册失败路径，忽略清理异常 */
+    }
+    try {
+      const p = peer?.dispose?.();
+      if (p && typeof p.then === 'function') p.catch(() => {});
+    } catch {
+      /* 注册失败路径，忽略清理异常 */
+    }
+    try {
+      log?.warn?.(`frp-pocket: 上游认证注册失败 | ${err?.message ?? err}`);
+    } catch {
+      /* 日志失败不影响主流程 */
+    }
+    return null;
+  }
+
+  let disposed = false;
+  /** 撤销 provider 注册并释放 owner Peer；重复调用安全。 */
+  async function dispose() {
+    if (disposed) return;
+    disposed = true;
+    try {
+      const r = unregister?.();
+      if (r && typeof r.then === 'function') await r;
+    } catch {
+      /* 已清理 */
+    }
+    try {
+      await peer?.dispose?.();
+    } catch {
+      /* 已清理 */
+    }
+  }
+  return { header: GATEWAY_AUTH_HEADER, value, peer, dispose };
+}
+
+/**
+ * 剥掉客户端伪造的网关认证头，再按需写入真实 secret（旧版无 auth 时不写）。
+ * headers 应已由 loopbackAuthority 规整为小写键。
+ */
+export function applyUpstreamAuth(headers, auth) {
+  const names = new Set([GATEWAY_AUTH_HEADER]);
+  if (typeof auth?.header === 'string' && auth.header) names.add(auth.header.toLowerCase());
+  for (const key of Object.keys(headers)) {
+    if (names.has(key.toLowerCase())) delete headers[key];
+  }
+  if (auth && typeof auth.value === 'string' && auth.value !== '') {
+    headers[(auth.header || GATEWAY_AUTH_HEADER).toLowerCase()] = auth.value;
+  }
+  return headers;
+}
+
+/** 旧版 DSH 从 connection.authenticatedUrl 取 launch token；rc.4 没有该方法则返回 ''。 */
+export function readLaunchToken(ctx) {
+  try {
+    if (typeof ctx?.connection?.authenticatedUrl !== 'function') return '';
+    const url = new URL(ctx.connection.authenticatedUrl('http://127.0.0.1/'));
+    return url.searchParams.get('token') ?? '';
+  } catch {
+    return '';
+  }
+}

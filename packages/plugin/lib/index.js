@@ -12,10 +12,11 @@ import { checkDomain, findFreeDomain } from './check.mjs';
 
 import { readFileSync, statSync } from 'node:fs';
 import { detectDshVersion } from './dsh-version.mjs';
+import { installUpstreamAuth, readLaunchToken } from './upstream-auth.mjs';
 
 export const name = 'dsh-frp-pocket';
 
-/** webServer 供网关反代，connection 提供 launch token 与 RPC 栅栏。 */
+/** webServer 供网关反代，connection 提供 launch token / 上游认证与 RPC 栅栏。 */
 export const inject = ['connection', 'webServer'];
 
 /**
@@ -57,16 +58,6 @@ async function waitForUpstreamPort(ctx, timeoutMs = 8000) {
     if (Number.isInteger(port) && port > 0) return port;
     if (Date.now() >= deadline) return 0;
     await new Promise((r) => setTimeout(r, 200));
-  }
-}
-
-/** 从 connection 取本进程的 launch token（每次 GET / 换一枚）。 */
-function readLaunchToken(ctx) {
-  try {
-    const url = new URL(ctx.connection.authenticatedUrl('http://127.0.0.1/'));
-    return url.searchParams.get('token') ?? '';
-  } catch {
-    return '';
   }
 }
 
@@ -165,6 +156,10 @@ export async function apply(ctx, config = {}) {
     log.warn('frp-pocket: 拿不到 dsh web 端口，网关未启动 | upstream port unavailable');
   }
 
+  // rc.4：注册本插件的 authentication provider，网关发往上游时带 secret 头；
+  // 旧版 DSH 返回 null，继续走 launch token。
+  const upstreamAuth = installUpstreamAuth(ctx, { log });
+
   let gateway = null;
   if (upstreamPort) {
     // 端口被占用只记日志：用户仍可用设置页改端口后重启。
@@ -178,6 +173,7 @@ export async function apply(ctx, config = {}) {
         version: VERSION,
         dshVersion: config?.dshVersion ?? detectDshVersion(),
         launchToken: () => readLaunchToken(ctx),
+        upstreamAuth,
         frpc,
         restart,
         log,
@@ -232,6 +228,12 @@ export async function apply(ctx, config = {}) {
       disposeRpc?.();
     } catch (err) {
       log.warn(`frp-pocket: 卸载 RPC 出错 | ${err?.message ?? err}`);
+    }
+    try {
+      const disposed = upstreamAuth?.dispose?.();
+      if (disposed && typeof disposed.catch === 'function') disposed.catch(() => {});
+    } catch (err) {
+      log.warn(`frp-pocket: 注销上游认证出错 | ${err?.message ?? err}`);
     }
   });
 }

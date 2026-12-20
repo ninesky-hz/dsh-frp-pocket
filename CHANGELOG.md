@@ -1,3 +1,21 @@
+## 2026-12-21（宿主插件适配 DSH 0.3.0-rc.4 认证）
+
+### app 1.21.2+78（宿主插件 0.6.0）
+
+App 代码未改，本次只为随版本发布宿主插件 `dsh-frp-pocket` 0.6.0：适配 DSH 0.3.0-rc.4，保留对 0.2.2-rc.5 的兼容。
+
+- **症状**：在 DSH 0.3.0-rc.4 上，插件面板/设置页与 App 经 FRP 网关访问宿主时，旧版拿不到 launch token，上游认证不通过。
+- **根因**：rc.4 把认证从 `connection` 服务拆到新的 `@deepseek-ai/dsh-host-authentication-token` 插件，`Connection` 不再提供 `authenticatedUrl` / `requestRejection`；`WebRoute` 默认 `auth: 'required'`，请求需要通过 `connection.authentication` 注册的 provider 认证。
+- **改法**：
+  - 新增 `packages/plugin/lib/upstream-auth.mjs`：在 rc.4 上通过 `connection.authentication.register` 注册 provider、`connection.createPeer` 创建 owner peer，网关上游请求携带随机 `x-dsh-pocket-gateway` secret（SHA-256 + `timingSafeEqual` 校验）；旧版无这些接口时自动回退到原有 launch token 流程；`applyUpstreamAuth` 同时剥离客户端伪造的同名请求头。
+  - `packages/plugin/lib/gateway.mjs`：HTTP 代理与 WebSocket upgrade 两条上游路径统一注入认证头。
+  - `packages/plugin/lib/index.js`：装配 `installUpstreamAuth` 并在清理时调用 `dispose()`。
+- 测试：新增 `test/upstream-auth.test.mjs`（6 条）与 `test/upstream-auth-gateway.test.mjs`（3 条）；插件全量 `node --test test/*.test.mjs` **152 通过**；`flutter analyze packages/app` No issues，`flutter test` **615 全过**。
+
+**安装**：下载 `dsh-pocket-1.21.2-78.apk`，`adb install -r` 覆盖安装即可（签名不变）。插件侧改动需重启一次 DSH 宿主生效。
+
+---
+
 ## 2026-12-19（修复 App 切换模型失败）
 
 ### app 1.21.1+77
