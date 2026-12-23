@@ -1,3 +1,16 @@
+## 2026-12-23（修复重启后自动换域名）
+
+### app 1.21.3+79（宿主插件 0.6.1）
+
+- **症状**：插件配置了自动域名，DSH 重启后当前域名会被面板判为已占用并自动换成新域名，导致手机侧/旧链接对不上。
+- **根因**：启动前 `preflightDomain` 只查询面板 `/api/domains/check` 的 `taken`。该接口按 frps 代理名判断占用，离线残留或自己上次注册的记录也会返回已占用；已持久化的自动域名在每次启动都被当成冲突并重掷。
+- **改法**：`packages/plugin/lib/index.js` 启动前先判断配置里是否已有域名（`hadPersistedDomain`），调用 `preflightDomain(..., { fresh: !hadPersistedDomain })`；`preflightDomain` 在 `fresh:false` 时直接沿用已保存域名，只有首次生成域名才做面板占用预检和自动重掷；实际冲突继续交给 frpc 自愈。
+- 测试：新增 `packages/plugin/test/preflight.test.mjs`（3 条）；插件全量 `node --test test/*.test.mjs` **155 通过**；`flutter analyze packages/app` No issues，`flutter test` **615 全过**。
+
+**安装**：下载 `dsh-pocket-1.21.3-79.apk`，`adb install -r` 覆盖安装即可（签名不变）。插件侧改动需重启一次 DSH 宿主生效。
+
+---
+
 ## 2026-12-21（宿主插件适配 DSH 0.3.0-rc.4 认证）
 
 ### app 1.21.2+78（宿主插件 0.6.0）

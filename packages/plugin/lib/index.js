@@ -3,7 +3,7 @@
 // 职责：读配置 → 起 PIN 网关（默认 127.0.0.1:3081）→ 需要时起 frpc → 注册设置页 RPC。
 // 契约：docs/CONTRACT.md §2/§3/§4/§5/§6。任何一步失败都只记日志，不能拖垮 DSH。
 
-import { loadConfig, getSessionKey, updateConfig, paths } from './config.mjs';
+import { loadConfig, readConfig, normalizeDomains, getSessionKey, updateConfig, paths } from './config.mjs';
 import { createGateway } from './gateway.mjs';
 import { createFrpcManager } from './frpc.mjs';
 import { installRpc } from './rpc.mjs';
@@ -70,14 +70,18 @@ async function waitForUpstreamPort(ctx, timeoutMs = 8000) {
  *
  * @returns {Promise<{changed:boolean, from?:string, to?:string, error?:string} | null>}
  */
-async function preflightDomain(getConfig, log) {
+export async function preflightDomain(
+  getConfig,
+  log,
+  { fresh = true, check = checkDomain, pick = findFreeDomain, persist = updateConfig } = {},
+) {
   const cfg = getConfig();
   const frp = cfg?.frp ?? {};
   const base = frp.checkUrl;
   const current = (frp.customDomains ?? [])[0] ?? '';
   if (!base || !current) return null;
 
-  const probe = await checkDomain(base, current);
+  const probe = await check(base, current);
   if (!probe.ok) {
     log.info(`frp-pocket: 域名占用查询跳过（${probe.error}）| domain check skipped`);
     return null;
@@ -92,13 +96,21 @@ async function preflightDomain(getConfig, log) {
     );
     return { changed: false, from: current, error: 'domain_taken' };
   }
+  // 重启时面板里的“占用”可能就是自己上次注册还没清掉，或者干脆是离线记录。
+  // 已保存的自动域名一律沿用；真冲突由 frpc 的 router config conflict 自愈处理。
+  if (!fresh) {
+    log.info(
+      `frp-pocket: 域名 ${current} 已保存，跳过启动前自动更换（避免把旧注册误判为占用）| domain kept`,
+    );
+    return null;
+  }
 
-  const picked = await findFreeDomain(base, frp.domainSuffix);
+  const picked = await pick(base, frp.domainSuffix);
   if (picked.error && !picked.domain) {
     log.warn(`frp-pocket: 找不到可用域名（${picked.error}），沿用 ${current} | no free domain`);
     return { changed: false, from: current, error: picked.error };
   }
-  const next = updateConfig({
+  const next = persist({
     frp: { customDomains: [picked.domain], publicUrl: `https://${picked.domain}`, autoDomain: true },
   });
   log.info(
@@ -120,6 +132,11 @@ export async function apply(ctx, config = {}) {
       return '';
     }
   };
+  // loadConfig 只有 customDomains 为空且 autoDomain 打开时才会生成新域名。
+  // 先记住启动前是否已经有合法域名：已有就说明这次是重启沿用，不该再预检换名。
+  const persistedBeforeStart = readConfig();
+  const hadPersistedDomain =
+    normalizeDomains(persistedBeforeStart?.frp?.customDomains).length > 0;
   let current = loadConfig();
   let currentStamp = configStamp();
 
@@ -200,7 +217,7 @@ export async function apply(ctx, config = {}) {
   if (current.frp.enabled && current.frp.serverAddr) {
     // 先问面板这句「域名被占了吗」：查不到就照常启动，别让查询本身变成故障点
     try {
-      const pre = await preflightDomain(liveConfig, log);
+      const pre = await preflightDomain(liveConfig, log, { fresh: !hadPersistedDomain });
       if (pre?.changed) {
         current = pre.config;
         currentStamp = configStamp();
