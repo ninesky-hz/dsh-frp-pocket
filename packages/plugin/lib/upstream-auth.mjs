@@ -13,6 +13,14 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 /** 网关发往 DSH 网关插件/WebServer 的认证头（仅本机回环，不进浏览器）。 */
 export const GATEWAY_AUTH_HEADER = 'x-dsh-pocket-gateway';
 
+/** 网关回给 App 的确认头：这次响应的上游认证由网关注入，不需要 dsh-auth-* cookie。 */
+export const GATEWAY_AUTH_ACK_HEADER = 'x-frp-pocket-gateway-auth';
+
+/** 当前是否真的会给上游写认证头（rc.4 / rc.5 provider 已就绪）。 */
+export function upstreamAuthActive(auth) {
+  return Boolean(auth && auth.ready !== false && typeof auth.value === 'string' && auth.value !== '');
+}
+
 function headerValue(headers, name) {
   if (!headers) return undefined;
   // rc.4 的 ConnectionTrustRequest.headers 可能是 Fetch Headers，也可能是 node:http 的普通对象
@@ -158,12 +166,12 @@ export function installUpstreamAuth(ctx, { log } = {}) {
  * headers 应已由 loopbackAuthority 规整为小写键。
  */
 export function applyUpstreamAuth(headers, auth) {
-  const names = new Set([GATEWAY_AUTH_HEADER]);
+  const names = new Set([GATEWAY_AUTH_HEADER, GATEWAY_AUTH_ACK_HEADER]);
   if (typeof auth?.header === 'string' && auth.header) names.add(auth.header.toLowerCase());
   for (const key of Object.keys(headers)) {
     if (names.has(key.toLowerCase())) delete headers[key];
   }
-  if (auth && auth.ready !== false && typeof auth.value === 'string' && auth.value !== '') {
+  if (upstreamAuthActive(auth)) {
     headers[(auth.header || GATEWAY_AUTH_HEADER).toLowerCase()] = auth.value;
   }
   return headers;

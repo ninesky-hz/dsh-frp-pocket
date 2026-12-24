@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 
 import { loadConfig } from '../lib/config.mjs';
 import { authCookie, makeHome, rawRequest, startGateway } from './helpers.mjs';
-import { GATEWAY_AUTH_HEADER } from '../lib/upstream-auth.mjs';
+import { GATEWAY_AUTH_ACK_HEADER, GATEWAY_AUTH_HEADER } from '../lib/upstream-auth.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const SECRET = 'b'.repeat(64);
@@ -15,6 +15,11 @@ async function startCapturingUpstream() {
   const seen = [];
   const server = http.createServer((req, res) => {
     seen.push({ type: 'http', url: req.url, headers: { ...req.headers } });
+    if (String(req.url).startsWith('/reject')) {
+      res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
+      res.end('{"error":"unauthorized"}');
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end('<!doctype html><html><body>UPSTREAM-OK</body></html>');
   });
@@ -67,6 +72,7 @@ test('HTTP 代理：上游看到网关注入的认证头，客户端伪造值被
   });
   assert.equal(res.status, 200);
   await res.text();
+  assert.equal(res.headers.get(GATEWAY_AUTH_ACK_HEADER), '1', 'rc.4/rc.5 成功响应应带网关认证确认头');
   const hit = upstream.seen.find((r) => r.type === 'http' && r.url === '/some/page');
   assert.ok(hit, '上游应收到 HTTP 请求');
   assert.equal(hit.headers[GATEWAY_AUTH_HEADER], SECRET);
@@ -101,7 +107,26 @@ test('旧版（无 upstreamAuth）：不额外注入认证头，且剥掉客户�
   });
   assert.equal(res.status, 200);
   await res.text();
+  assert.equal(res.headers.get(GATEWAY_AUTH_ACK_HEADER), null, '旧版不应误报网关认证确认头');
   const hit = upstream.seen.find((r) => r.type === 'http' && r.url === '/old/page');
   assert.ok(hit);
   assert.equal(hit.headers[GATEWAY_AUTH_HEADER], undefined);
+});
+
+test('上游 401/403 不带网关认证确认头（避免 App 把被拒请求当已认证）', async () => {
+  upstream.seen.length = 0;
+  gw = await startGateway({
+    upstreamPort: upstream.port,
+    cfg,
+    upstreamAuth: { header: GATEWAY_AUTH_HEADER, value: SECRET, ready: true },
+  });
+  const res = await fetch(`http://127.0.0.1:${gw.port}/reject/page`, {
+    headers: { cookie: authCookie(cfg) },
+  });
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get(GATEWAY_AUTH_ACK_HEADER), null);
+  await res.text();
+  const hit = upstream.seen.find((r) => r.type === 'http' && r.url === '/reject/page');
+  assert.ok(hit);
+  assert.equal(hit.headers[GATEWAY_AUTH_HEADER], SECRET);
 });

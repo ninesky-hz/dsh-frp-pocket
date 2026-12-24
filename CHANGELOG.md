@@ -1,3 +1,16 @@
+## 2026-12-24（修复 DSH 0.3.0-rc.5 下 App 握手缺 dsh-auth cookie）
+
+### app 1.21.6+82（宿主插件 0.6.4）
+
+- **症状**：DSH 0.3.0-rc.5（以及同样认证架构的 rc.4）下，手机端显示「无法连接 DSH: handshake_failed / 握手完成但缺少 dsh-auth cookie」。
+- **根因**：rc.4 起 launch token 不再经 `connection.authenticatedUrl` 暴露，插件 0.6.3 改用网关→上游请求头 `x-dsh-pocket-gateway` 代登录；上游不再经 303 给浏览器下发 `dsh-auth-*` cookie，而 App `DshApi._handshake()` 仍把 jar 中存在 `dsh-auth-*` 当作握手完成条件。
+- **改法**：`packages/plugin/lib/upstream-auth.mjs` 新增 `GATEWAY_AUTH_ACK_HEADER = 'x-frp-pocket-gateway-auth'` 与 `upstreamAuthActive()`；`packages/plugin/lib/gateway.mjs` 在 provider 就绪且上游响应非 401/403 时给响应盖确认头。`packages/app/lib/services/dsh_api.dart` 新增 `kGatewayAuthHeader` 与按 host 记录的 `_gatewayAuth`：握手完成（无过渡头且 body 达阈值）且带确认头即视为已认证，无需 `dsh-auth-*` cookie；`ensureAuth` / `isAuthenticated` 识别该状态，`clearAuth` 一并清除。旧版 DSH 不发确认头，原有 cookie 流程不变。
+- 测试：新增 `packages/app/test/dsh_api_gateway_auth_test.dart`（3 条）；`packages/plugin/test/upstream-auth-gateway.test.mjs` 增加确认头断言与上游 401 不带确认头用例；插件全量 `node --test test/*.test.mjs` **158 通过**；`flutter analyze packages/app` No issues，`flutter test` **618 全过**。
+
+**安装**：下载 `dsh-pocket-1.21.6-82.apk`，`adb install -r` 覆盖安装即可（签名不变）。插件侧改动需重启一次 DSH 宿主生效。
+
+---
+
 ## 2026-12-24（修复 DSH 0.3.0-rc.5 下宿主插件无法启动）
 
 ### app 1.21.5+81（宿主插件 0.6.3）

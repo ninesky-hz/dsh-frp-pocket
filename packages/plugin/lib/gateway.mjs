@@ -14,7 +14,7 @@ import net from 'node:net';
 import { constants as zlibConstants, createBrotliCompress, createGzip } from 'node:zlib';
 
 import { FsBrowseError, listDir, makeDir } from './fs-browse.mjs';
-import { applyUpstreamAuth } from './upstream-auth.mjs';
+import { applyUpstreamAuth, GATEWAY_AUTH_ACK_HEADER, upstreamAuthActive } from './upstream-auth.mjs';
 
 export const API_PREFIX = '/frp-pocket/api';
 export const COOKIE_NAME = 'frp_auth';
@@ -820,6 +820,13 @@ export function createGateway({
       { host: upstream.host, port: upstream.port, method: req.method, path: upstreamPath, headers, agent: false },
       (proxyRes) => {
         const contentType = String(proxyRes.headers['content-type'] ?? '');
+        // rc.4 / rc.5：上游认证由网关注入，DSH 不会给浏览器发 dsh-auth-* cookie；
+        // 给成功响应盖一枚确认头，App 据此结束握手而不是死等 cookie。
+        if (upstreamAuthActive(upstreamAuth) && proxyRes.statusCode !== 401 && proxyRes.statusCode !== 403) {
+          proxyRes.headers[GATEWAY_AUTH_ACK_HEADER] = '1';
+        } else {
+          delete proxyRes.headers[GATEWAY_AUTH_ACK_HEADER];
+        }
 
         // launch token 已注入 + 上游 303：改写成 200 过渡页（Safari 不保存 3xx 的 cookie）
         if (didInjectToken && proxyRes.statusCode === 303 && isHtmlRequest(req)) {

@@ -17,6 +17,9 @@ const String kDshAuthCookiePrefix = 'dsh-auth-';
 /// 握手未完成时网关会带这个响应头。
 const String kHandshakeHeader = 'x-frp-pocket-handshake';
 
+/// rc.4 / rc.5：网关代注入上游认证时回这个头，App 不再要求 `dsh-auth-*` cookie。
+const String kGatewayAuthHeader = 'x-frp-pocket-gateway-auth';
+
 /// 握手完成时 body 至少这么大（真实网页 50KB+，错误页只有几百字节）。
 const int kHandshakeMinBodyBytes = 5000;
 
@@ -85,16 +88,21 @@ class DshApi {
   final Map<String, Map<String, String>> _jars =
       <String, Map<String, String>>{};
 
+  /// host.id：网关确认上游认证已由网关注入（rc.4 / rc.5 没有 dsh-auth-* cookie）。
+  final Set<String> _gatewayAuth = <String>{};
+
   static final RegExp _cookiePattern = RegExp(
     r'(frp_auth|dsh-auth-[^=;,\s]+)=([^;,\s]+)',
   );
 
   /// 该主机是否已经握手完成（两枚 cookie 都在）。
-  bool isAuthenticated(Host host) => _hasBothCookies(_jar(host));
+  bool isAuthenticated(Host host) =>
+      _hasBothCookies(_jar(host)) || _gatewayAuthenticated(host);
 
   /// 清掉某台主机的登录态，下次调用会重新用 PIN 握手。
   void clearAuth(Host host) {
     _jars.remove(host.id);
+    _gatewayAuth.remove(host.id);
   }
 
   /// 该主机当前的 `Cookie` 头；还没握手成功（jar 为空）时返回 null。
@@ -113,8 +121,9 @@ class DshApi {
   /// 直到响应头里没有 `x-frp-pocket-handshake` 且 body 是真网页。
   Future<void> ensureAuth(Host host) async {
     final jar = _jar(host);
-    if (_hasBothCookies(jar)) return;
+    if (_hasBothCookies(jar) || _gatewayAuthenticated(host)) return;
     jar.clear();
+    _gatewayAuth.remove(host.id);
     if (host.pin.isEmpty) {
       throw const DshApiException('missing_pin', '这台主机没有保存 PIN，无法自动登录');
     }
@@ -355,14 +364,19 @@ class DshApi {
           !response.headers.containsKey(kHandshakeHeader) &&
           response.bodyBytes.length > kHandshakeMinBodyBytes;
       if (handshakeDone) {
-        if (!_hasBothCookies(jar)) {
-          // 网页能打开但没有 dsh-auth，说明这对 cookie 不是我们要的那套。
-          throw const DshApiException(
-            'handshake_failed',
-            '握手完成但缺少 dsh-auth cookie',
-          );
+        if (_hasBothCookies(jar)) return;
+        // DSH 0.3.0-rc.4+ 把认证从 Connection 拆到 authentication provider：
+        // 网关在服务端注入认证头，上游不再发 dsh-auth-* cookie；网关会用这个
+        // 响应头告诉 App「上游身份已由网关注入」。
+        if (response.headers.containsKey(kGatewayAuthHeader)) {
+          _gatewayAuth.add(host.id);
+          return;
         }
-        return;
+        // 网页能打开但没有 dsh-auth，说明这对 cookie 不是我们要的那套。
+        throw const DshApiException(
+          'handshake_failed',
+          '握手完成但缺少 dsh-auth cookie',
+        );
       }
     }
 
@@ -463,6 +477,9 @@ class DshApi {
   bool _hasBothCookies(Map<String, String> jar) =>
       _hasFrpCookie(jar) &&
       jar.keys.any((name) => name.startsWith(kDshAuthCookiePrefix));
+
+  bool _gatewayAuthenticated(Host host) =>
+      _gatewayAuth.contains(host.id) && _hasFrpCookie(_jar(host));
 
   String _cookieHeader(Map<String, String> jar) =>
       jar.entries.map((entry) => '${entry.key}=${entry.value}').join('; ');
