@@ -1,3 +1,18 @@
+## 2026-12-24（修复 DSH 0.3.0-rc.5 下宿主插件无法启动）
+
+### app 1.21.5+81（宿主插件 0.6.3）
+
+App 代码未改，本次只为随版本发布宿主插件 `dsh-frp-pocket` 0.6.3：修复在 DSH 0.3.0-rc.5（以及使用同一认证服务的 rc.4）上插件启动即抛错、整个条目未激活的问题。
+
+- **症状**：DSH 0.3.0-rc.5 启动日志出现 `dsh: warning: 1 entry did not activate`，随后 `dsh-frp-pocket (dsh-frp-pocket): Error: cannot get property "connection.authentication" without inject`；设置页没有插件入口，网关与 frpc 都没有启动。
+- **根因**：`packages/plugin/lib/upstream-auth.mjs` 的 `installUpstreamAuth` 直接读取 `ctx.connection.authentication`。Cordis 4.2.1 对未在 `inject` 中声明的服务属性访问会直接抛异常，而 `connection.authentication` 从 rc.4 起拆成独立服务，插件顶层只声明了 `['connection', 'webServer']`。顶层 `inject` 也不能补上该服务，否则旧版 0.2.x 没有此服务，插件会一直等待而不激活。
+- **改法**：`installUpstreamAuth` 改为通过可选子上下文 `ctx.inject(['connection.authentication'], cb)` 注册认证 provider：rc.4/rc.5 服务就绪后创建 owner Peer 并注册；旧版没有该服务时子上下文不执行回调，继续走原有 launch token 回退。新增 `ready` 标记，provider 注册前网关请求不写认证头；`dispose()` 幂等并在卸载后阻止迟到的回调再注册。
+- 测试：重写 `packages/plugin/test/upstream-auth.test.mjs`（8 条，模拟 Cordis 服务访问限制、延迟就绪、旧版回退、注册失败降级、dispose）并新增真实 DSH 0.3.0-rc.5 临时 profile 验收：插件条目正常激活，网关监听 `127.0.0.1:3081`，带 PIN 经网关访问首页返回 200，经网关 POST 插件 RPC 返回 200，直连上游不带凭据返回 401；插件全量 `node --test test/*.test.mjs` **157 通过**；`flutter analyze packages/app` No issues，`flutter test` **615 全过**。
+
+**安装**：下载 `dsh-pocket-1.21.5-81.apk`，`adb install -r` 覆盖安装即可（签名不变）。插件侧改动需重启一次 DSH 宿主生效。
+
+---
+
 ## 2026-12-24（宿主插件适配 DSH 0.3.0-rc.5）
 
 ### app 1.21.4+80（宿主插件 0.6.2）

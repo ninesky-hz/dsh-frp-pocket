@@ -39,70 +39,118 @@ function safeEqual(a, b) {
 }
 
 /**
- * rc.4 / rc.5：注册本插件的认证 provider。返回 `{ header, value, peer, dispose }`；
- * 旧版 DSH（没有 connection.authentication.register / connection.createPeer）返回 null。
+ * rc.4 / rc.5：注册本插件的认证 provider。返回 `{ header, value, ready, peer, dispose }`。
  *
- * @param {object} ctx plugin context（需有 ctx.connection）
+ * `connection.authentication` 是 rc.4 起的独立服务，Cordis 4.2 对未在 inject 里声明的
+ * 服务属性访问会直接抛 `cannot get property ... without inject`。插件顶层不能把它写进
+ * inject（0.2.x 没有这个服务，写了会一直 pending、整插件不激活），所以这里开一个
+ * 可选子上下文 ctx.inject(['connection.authentication'], cb)：
+ *   - rc.4 / rc.5：服务一就绪就建 owner Peer 并注册 provider，随后 ready=true；
+ *   - 旧版 DSH：子上下文一直 pending，provider 不注册、ready 保持 false，
+ *     网关照旧走 launch token，applyUpstreamAuth 也不会写认证头。
+ *
+ * @param {object} ctx plugin context（顶层已 inject connection）
  * @param {{ log?: { warn?: Function } }} [opts]
  */
 export function installUpstreamAuth(ctx, { log } = {}) {
-  const connection = ctx?.connection;
-  const authentication = connection?.authentication;
-  if (typeof authentication?.register !== 'function' || typeof connection?.createPeer !== 'function') {
-    return null;
-  }
+  if (typeof ctx?.inject !== 'function') return null;
   const value = randomBytes(32).toString('hex');
   let peer = null;
   let unregister = null;
-  try {
-    peer = connection.createPeer({ principal: { kind: 'owner' } });
-    unregister = authentication.register({
-      authenticate(request) {
-        const got = headerValue(request?.headers, GATEWAY_AUTH_HEADER);
-        if (typeof got !== 'string' || !safeEqual(got, value)) return undefined;
-        return peer.signal?.aborted ? undefined : peer;
-      },
-    });
-  } catch (err) {
-    // 注册失败不拖垮插件：网关还会起，但 rc.4 上游请求会 401；日志里留下线索
-    try {
-      const r = unregister?.();
-      if (r && typeof r.then === 'function') r.catch(() => {});
-    } catch {
-      /* 注册失败路径，忽略清理异常 */
-    }
-    try {
-      const p = peer?.dispose?.();
-      if (p && typeof p.then === 'function') p.catch(() => {});
-    } catch {
-      /* 注册失败路径，忽略清理异常 */
-    }
-    try {
-      log?.warn?.(`frp-pocket: 上游认证注册失败 | ${err?.message ?? err}`);
-    } catch {
-      /* 日志失败不影响主流程 */
-    }
-    return null;
-  }
-
   let disposed = false;
-  /** 撤销 provider 注册并释放 owner Peer；重复调用安全。 */
-  async function dispose() {
-    if (disposed) return;
-    disposed = true;
+
+  const cleanup = async () => {
     try {
       const r = unregister?.();
       if (r && typeof r.then === 'function') await r;
     } catch {
       /* 已清理 */
     }
+    unregister = null;
     try {
       await peer?.dispose?.();
     } catch {
       /* 已清理 */
     }
+    peer = null;
+    auth.ready = false;
+  };
+
+  /** 撤销 provider 注册并释放 owner Peer；重复调用安全。 */
+  async function dispose() {
+    if (disposed) return;
+    disposed = true;
+    await cleanup();
   }
-  return { header: GATEWAY_AUTH_HEADER, value, peer, dispose };
+
+  const auth = {
+    header: GATEWAY_AUTH_HEADER,
+    value,
+    ready: false,
+    get peer() {
+      return peer;
+    },
+    dispose,
+  };
+
+  try {
+    ctx.inject(['connection.authentication'], (sub) => {
+      if (disposed || auth.ready) return;
+      let connection;
+      let authentication;
+      try {
+        connection = sub.connection;
+        authentication = sub.connection.authentication;
+      } catch (err) {
+        log?.warn?.(`frp-pocket: 上游认证不可用 | ${err?.message ?? err}`);
+        return;
+      }
+      if (typeof authentication?.register !== 'function' || typeof connection?.createPeer !== 'function') {
+        log?.warn?.('frp-pocket: 上游认证服务缺少 register/createPeer');
+        return;
+      }
+      try {
+        peer = connection.createPeer({ principal: { kind: 'owner' } });
+        unregister = authentication.register({
+          authenticate(request) {
+            const got = headerValue(request?.headers, GATEWAY_AUTH_HEADER);
+            if (typeof got !== 'string' || !safeEqual(got, value)) return undefined;
+            return peer?.signal?.aborted ? undefined : peer;
+          },
+        });
+        auth.ready = true;
+      } catch (err) {
+        // 注册失败不拖垮插件：网关还会起，但 rc.4 上游请求会 401；日志里留下线索
+        try {
+          const r = unregister?.();
+          if (r && typeof r.then === 'function') r.catch(() => {});
+        } catch {
+          /* 注册失败路径，忽略清理异常 */
+        }
+        try {
+          const p = peer?.dispose?.();
+          if (p && typeof p.then === 'function') p.catch(() => {});
+        } catch {
+          /* 注册失败路径，忽略清理异常 */
+        }
+        peer = null;
+        unregister = null;
+        try {
+          log?.warn?.(`frp-pocket: 上游认证注册失败 | ${err?.message ?? err}`);
+        } catch {
+          /* 日志失败不影响主流程 */
+        }
+      }
+    });
+  } catch (err) {
+    try {
+      log?.warn?.(`frp-pocket: 上游认证子上下文创建失败 | ${err?.message ?? err}`);
+    } catch {
+      /* 日志失败不影响主流程 */
+    }
+    return null;
+  }
+  return auth;
 }
 
 /**
@@ -115,7 +163,7 @@ export function applyUpstreamAuth(headers, auth) {
   for (const key of Object.keys(headers)) {
     if (names.has(key.toLowerCase())) delete headers[key];
   }
-  if (auth && typeof auth.value === 'string' && auth.value !== '') {
+  if (auth && auth.ready !== false && typeof auth.value === 'string' && auth.value !== '') {
     headers[(auth.header || GATEWAY_AUTH_HEADER).toLowerCase()] = auth.value;
   }
   return headers;

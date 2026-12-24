@@ -9,13 +9,18 @@ import {
   readLaunchToken,
 } from '../lib/upstream-auth.mjs';
 
-function fakeCtx({ registerThrows = false } = {}) {
+/**
+ * 模拟 Cordis 4.2 的服务栅栏：父上下文只 inject 了 connection，
+ * 直接读 connection.authentication 会抛 "cannot get property ... without inject"；
+ * 只有通过 ctx.inject(['connection.authentication'], cb) 拿到的子上下文才能看到该服务。
+ */
+function fakeCtx({ registerThrows = false, available = true, manual = false } = {}) {
   const state = {
     providers: [],
     registeredPrincipal: null,
     unregisterCalls: 0,
     peerDisposeCalls: 0,
-    aborted: false,
+    injectCalls: [],
     controller: new AbortController(),
   };
   const peer = {
@@ -25,32 +30,68 @@ function fakeCtx({ registerThrows = false } = {}) {
       state.controller.abort();
     },
   };
-  const ctx = {
-    connection: {
-      authentication: {
-        register(provider) {
-          if (registerThrows) throw new Error('registry disposed');
-          state.providers.push(provider);
-          return async () => {
-            state.unregisterCalls += 1;
-          };
-        },
-      },
-      createPeer(options) {
-        state.registeredPrincipal = options.principal;
-        return peer;
-      },
+  let pending = null;
+  const connection = {
+    createPeer(options) {
+      state.registeredPrincipal = options.principal;
+      return peer;
     },
+  };
+  Object.defineProperty(connection, 'authentication', {
+    get() {
+      throw new Error('cannot get property "connection.authentication" without inject');
+    },
+  });
+  const authentication = {
+    register(provider) {
+      if (registerThrows) throw new Error('registry disposed');
+      state.providers.push(provider);
+      return async () => {
+        state.unregisterCalls += 1;
+        state.providers = state.providers.filter((p) => p !== provider);
+      };
+    },
+  };
+  const run = () => {
+    // 子上下文：父 fiber 已 inject connection，本子上下文额外 inject connection.authentication
+    const sub = {
+      connection: {
+        createPeer: connection.createPeer,
+        authentication,
+      },
+    };
+    run.callback(sub);
+  };
+  const ctx = {
+    connection,
+    inject(deps, callback) {
+      state.injectCalls.push(deps);
+      if (!available) return { dispose() {} }; // 旧版：服务永远不存在，回调不执行
+      run.callback = callback;
+      if (manual) {
+        pending = run;
+        return { dispose() {} };
+      }
+      run();
+      return { dispose() {} };
+    },
+  };
+  state.activate = () => {
+    const fn = pending;
+    pending = null;
+    if (fn) fn();
   };
   return { ctx, state, peer };
 }
 
-test('installUpstreamAuth：注册 provider 并签发随机 secret，认对 header 返回 owner peer', () => {
+test('installUpstreamAuth：通过 ctx.inject 子上下文注册 provider，父上下文不直接碰 connection.authentication', () => {
   const { ctx, state, peer } = fakeCtx();
   const auth = installUpstreamAuth(ctx);
   assert.ok(auth, '应安装上游认证');
   assert.equal(auth.header, GATEWAY_AUTH_HEADER);
   assert.match(auth.value, /^[0-9a-f]{64}$/);
+  assert.equal(auth.ready, true);
+  assert.deepEqual(state.injectCalls, [['connection.authentication']]);
   assert.deepEqual(state.registeredPrincipal, { kind: 'owner' });
   assert.equal(state.providers.length, 1);
 
@@ -69,9 +110,24 @@ test('installUpstreamAuth：注册 provider 并签发随机 secret，认对 head
   assert.equal(provider.authenticate({}), undefined);
   assert.equal(provider.authenticate({ headers: { [GATEWAY_AUTH_HEADER]: [auth.value] } }), undefined);
   // peer 失效后不再认
-  state.aborted = true;
   state.controller.abort();
   assert.equal(provider.authenticate({ headers: { [GATEWAY_AUTH_HEADER]: auth.value } }), undefined);
+});
+
+test('installUpstreamAuth：子上下文稍后才就绪，ready 之前不写认证头，就绪后再写', () => {
+  const { ctx, state } = fakeCtx({ manual: true });
+  const auth = installUpstreamAuth(ctx);
+  assert.ok(auth);
+  assert.equal(auth.ready, false);
+  assert.equal(state.providers.length, 0);
+  const headers = { host: '127.0.0.1:1', [GATEWAY_AUTH_HEADER]: 'forged' };
+  applyUpstreamAuth(headers, auth);
+  assert.equal(headers[GATEWAY_AUTH_HEADER], undefined, 'provider 未注册时不注入 secret');
+  state.activate();
+  assert.equal(auth.ready, true);
+  assert.equal(state.providers.length, 1);
+  applyUpstreamAuth(headers, auth);
+  assert.equal(headers[GATEWAY_AUTH_HEADER], auth.value);
 });
 
 test('installUpstreamAuth：dispose 幂等，注销 provider 并释放 peer', async () => {
@@ -80,22 +136,47 @@ test('installUpstreamAuth：dispose 幂等，注销 provider 并释放 peer', as
   await auth.dispose();
   assert.equal(state.unregisterCalls, 1);
   assert.equal(state.peerDisposeCalls, 1);
+  assert.equal(auth.ready, false);
+  assert.equal(state.providers.length, 0);
   await auth.dispose();
   assert.equal(state.unregisterCalls, 1);
   assert.equal(state.peerDisposeCalls, 1);
 });
 
-test('installUpstreamAuth：旧版 DSH（没有 authentication）返回 null', () => {
+test('installUpstreamAuth：dispose 后子上下文才就绪，也不再注册 provider', async () => {
+  const { ctx, state } = fakeCtx({ manual: true });
+  const auth = installUpstreamAuth(ctx);
+  await auth.dispose();
+  state.activate();
+  assert.equal(state.providers.length, 0);
+  assert.equal(auth.ready, false);
+  assert.equal(state.peerDisposeCalls, 0);
+});
+
+test('installUpstreamAuth：旧版 DSH（没有 connection.authentication 服务）不激活子上下文、不写认证头', () => {
+  const { ctx, state } = fakeCtx({ available: false });
+  const auth = installUpstreamAuth(ctx);
+  assert.ok(auth, '旧版仍返回句柄，但保持未就绪');
+  assert.equal(auth.ready, false);
+  assert.equal(state.providers.length, 0);
+  assert.equal(state.peerDisposeCalls, 0);
+  assert.deepEqual(state.injectCalls, [['connection.authentication']]);
+  const headers = { host: '127.0.0.1:1', [GATEWAY_AUTH_HEADER]: 'forged' };
+  applyUpstreamAuth(headers, auth);
+  assert.equal(headers[GATEWAY_AUTH_HEADER], undefined);
+  // 没有 ctx.inject 能力的上下文直接返回 null
   assert.equal(installUpstreamAuth({ connection: {} }), null);
   assert.equal(installUpstreamAuth({}), null);
   assert.equal(installUpstreamAuth(), null);
 });
 
-test('installUpstreamAuth：注册抛错时降级返回 null 并记 warn', () => {
-  const { ctx } = fakeCtx({ registerThrows: true });
+test('installUpstreamAuth：注册抛错时降级（ready=false）并记 warn，不拖垮插件', () => {
+  const { ctx, state } = fakeCtx({ registerThrows: true });
   const warnings = [];
   const auth = installUpstreamAuth(ctx, { log: { warn: (m) => warnings.push(m) } });
-  assert.equal(auth, null);
+  assert.ok(auth);
+  assert.equal(auth.ready, false);
+  assert.equal(state.providers.length, 0);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /上游认证注册失败/);
 });
