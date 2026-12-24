@@ -173,7 +173,7 @@ export async function apply(ctx, config = {}) {
     log.warn('frp-pocket: 拿不到 dsh web 端口，网关未启动 | upstream port unavailable');
   }
 
-  // rc.4：注册本插件的 authentication provider，网关发往上游时带 secret 头；
+  // rc.4 / rc.5：注册本插件的 authentication provider，网关发往上游时带 secret 头；
   // 旧版 DSH 返回 null，继续走 launch token。
   const upstreamAuth = installUpstreamAuth(ctx, { log });
 

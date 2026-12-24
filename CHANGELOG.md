@@ -1,3 +1,17 @@
+## 2026-12-24（宿主插件适配 DSH 0.3.0-rc.5）
+
+### app 1.21.4+80（宿主插件 0.6.2）
+
+App 代码未改，本次只为随版本发布宿主插件 `dsh-frp-pocket` 0.6.2：确认并标注对 DSH 0.3.0-rc.5 的支持，继续保留对 0.2.2-rc.5 / 0.3.0-rc.4 的兼容。
+
+- **核对**：逐包对比 rc.4 与 rc.5 的 16 个核心包，除 `package.json` 版本号与内部依赖 `0.3.0-rc.4 → 0.3.0-rc.5` 外，仅 `dsh-client-modules/lib/index.js` 与 `dsh-client-ui-sidebar/lib/client.js` 中内嵌的构建号变化（`63fc956 → 2166715`、`0.3.0-rc.4 → 0.3.0-rc.5`），接口无变化；官方 release 说明中的改动仅为 pwsh 工具参数与前台超时状态显示。
+- **改法**：`packages/plugin/lib/upstream-auth.mjs`、`gateway.mjs`、`index.js` 注释同步标注 rc.4 / rc.5；`engines.dsh` 仍为 `>=0.2.2-rc.1`，rc.5 的 `dsh-app-boot` 校验用 `includePrerelease: true`，实测 0.3.0-rc.5 满足该范围。
+- 测试：插件全量 `node --test test/*.test.mjs` **155 通过**；`flutter analyze packages/app` No issues，`flutter test` **615 全过**。
+
+**安装**：下载 `dsh-pocket-1.21.4-80.apk`，`adb install -r` 覆盖安装即可（签名不变）。插件侧改动需重启一次 DSH 宿主生效。
+
+---
+
 ## 2026-12-23（修复重启后自动换域名）
 
 ### app 1.21.3+79（宿主插件 0.6.1）

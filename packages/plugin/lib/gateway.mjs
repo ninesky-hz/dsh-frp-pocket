@@ -401,7 +401,7 @@ function createUpstreamProbe(upstream) {
  * @param {string} [opts.version]       插件版本
  * @param {string} [opts.dshVersion]    DSH 版本（info 用）
  * @param {() => string} [opts.launchToken]  DSH launch token 提供者
- * @param {{header:string,value:string}|null} [opts.upstreamAuth]  rc.4 网关→上游认证头
+ * @param {{header:string,value:string}|null} [opts.upstreamAuth]  rc.4 / rc.5 网关→上游认证头
  * @param {object} [opts.frpc]          frpc 管理器（health 用）
  * @param {object} [opts.restart]       重启控制器（/api/dsh/restart 用，可为 null）
  * @param {object} [opts.log]

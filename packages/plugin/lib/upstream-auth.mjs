@@ -1,4 +1,4 @@
-// DSH 上游认证适配：0.2.2 的 launch token 与 0.3.0-rc.4 的 authentication provider
+// DSH 上游认证适配：0.2.2 的 launch token 与 0.3.0-rc.4 / rc.5 的 authentication provider
 //
 // rc.4 起 Connection 不再暴露 authenticatedUrl / requestRejection：
 //   - 首屏换 cookie 的 launch token 挪进了 @deepseek-ai/dsh-host-authentication-token；
@@ -39,7 +39,7 @@ function safeEqual(a, b) {
 }
 
 /**
- * rc.4：注册本插件的认证 provider。返回 `{ header, value, peer, dispose }`；
+ * rc.4 / rc.5：注册本插件的认证 provider。返回 `{ header, value, peer, dispose }`；
  * 旧版 DSH（没有 connection.authentication.register / connection.createPeer）返回 null。
  *
  * @param {object} ctx plugin context（需有 ctx.connection）
