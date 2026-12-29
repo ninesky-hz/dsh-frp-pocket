@@ -50,14 +50,44 @@ function makeLog(ctx) {
   return { info: wrap('info'), warn: wrap('warn'), error: wrap('error') };
 }
 
-/** 等 webServer 拿到端口（插件可能在 listen 之前 apply）。 */
-async function waitForUpstreamPort(ctx, timeoutMs = 8000) {
+/**
+ * rc.1（Cordis 4.3）的 Fiber 提供 signal：插件开始卸载时 abort。
+ * rc.5 及更早没有该属性，返回 null，调用方回退到轮询 isDisposed。
+ */
+function getFiberSignal(ctx) {
+  try {
+    const signal = ctx?.fiber?.signal;
+    return signal && typeof signal.aborted === 'boolean' ? signal : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 等 webServer 拿到端口（插件可能在 listen 之前 apply）。
+ * signal 可被打断（rc.1 卸载时 abort），isDisposed 是旧版 DSH 的兜底。
+ */
+async function waitForUpstreamPort(ctx, timeoutMs = 8000, { signal = null, isDisposed = () => false } = {}) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    if (isDisposed() || signal?.aborted) return 0;
     const port = Number(ctx?.webServer?.port);
     if (Number.isInteger(port) && port > 0) return port;
-    if (Date.now() >= deadline) return 0;
-    await new Promise((r) => setTimeout(r, 200));
+    const left = deadline - Date.now();
+    if (left <= 0) return 0;
+    await new Promise((resolve) => {
+      let done = false;
+      let timer = null;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener?.('abort', finish);
+        resolve();
+      };
+      timer = setTimeout(finish, Math.min(200, left));
+      signal?.addEventListener?.('abort', finish, { once: true });
+    });
   }
 }
 
@@ -121,7 +151,7 @@ export async function preflightDomain(
   return { changed: true, from: current, to: picked.domain, config: next };
 }
 
-export async function apply(ctx, config = {}) {
+export function apply(ctx, config = {}) {
   const log = makeLog(ctx);
   const configFile = paths().config;
   const configStamp = () => {
@@ -168,20 +198,88 @@ export async function apply(ctx, config = {}) {
     );
   }
 
-  const upstreamPort = await waitForUpstreamPort(ctx);
+  // 生命周期：apply 只做同步登记并立刻返回，真正的启动流程放进后台任务。
+  // 原因（rc.1 Cordis 4.3 实测）：apply 返回的 Promise 没结束前 fiber 处于 LOADING，
+  // 此时 dispose() 只会等 apply 结束才进入 _unload 去 abort fiber.signal —— 在 apply
+  // 里 await 启动流程反而无法被 signal 打断。改成后台任务后：rc.1 卸载会先 abort
+  // fiber.signal 并等 ctx.fiber.task 结束，再跑 effect disposer；旧版没有 signal/task，
+  // 由 disposer 置 unloaded 让等待循环在下一轮（≤200ms）退出。
+  let unloaded = false;
+  let gateway = null;
+  let upstreamAuth = null;
+  let disposeRpc = null;
+  let frpcStopped = false;
+  let startupDone = null;
+  const signal = getFiberSignal(ctx);
+  const stopping = () => unloaded || signal?.aborted === true;
+
+  // 幂等收尾：卸载当下先收一遍已存在的资源；若后台启动还在 await，等它落地后再收一遍，
+  // 防止「卸载时网关还没建好、建好后没人关」。
+  const releaseResources = () => {
+    if (!frpcStopped) {
+      frpcStopped = true;
+      try {
+        frpc.stop();
+      } catch (err) {
+        log.warn(`frp-pocket: 停止 frpc 出错 | ${err?.message ?? err}`);
+      }
+    }
+    const gw = gateway;
+    gateway = null;
+    if (gw) {
+      try {
+        const closed = gw.close?.();
+        if (closed && typeof closed.catch === 'function') closed.catch(() => {});
+      } catch (err) {
+        log.warn(`frp-pocket: 关闭网关出错 | ${err?.message ?? err}`);
+      }
+    }
+    const rpc = disposeRpc;
+    disposeRpc = null;
+    if (rpc) {
+      try {
+        rpc();
+      } catch (err) {
+        log.warn(`frp-pocket: 卸载 RPC 出错 | ${err?.message ?? err}`);
+      }
+    }
+    const auth = upstreamAuth;
+    upstreamAuth = null;
+    if (auth) {
+      try {
+        const disposed = auth.dispose?.();
+        if (disposed && typeof disposed.catch === 'function') disposed.catch(() => {});
+      } catch (err) {
+        log.warn(`frp-pocket: 注销上游认证出错 | ${err?.message ?? err}`);
+      }
+    }
+  };
+
+  ctx.effect(() => () => {
+    unloaded = true;
+    releaseResources();
+    if (!startupDone) return;
+    return startupDone.then(() => releaseResources());
+  });
+
+  const runStartup = async () => {
+  const upstreamPort = await waitForUpstreamPort(ctx, 8000, { signal, isDisposed: () => unloaded });
+  if (stopping()) {
+    log.info('frp-pocket: 插件在启动完成前被卸载，取消启动 | startup cancelled');
+    return;
+  }
   if (!upstreamPort) {
     log.warn('frp-pocket: 拿不到 dsh web 端口，网关未启动 | upstream port unavailable');
   }
 
-  // rc.4 / rc.5：注册本插件的 authentication provider，网关发往上游时带 secret 头；
-  // 旧版 DSH 返回 null，继续走 launch token。
-  const upstreamAuth = installUpstreamAuth(ctx, { log });
+  // rc.4+：注册本插件的 authentication provider（rc.1 起用 connection:authentication），
+  // 网关发往上游时带 secret 头；旧版 DSH 保持未就绪，继续走 launch token。
+  upstreamAuth = installUpstreamAuth(ctx, { log });
 
-  let gateway = null;
   if (upstreamPort) {
     // 端口被占用只记日志：用户仍可用设置页改端口后重启。
     try {
-      gateway = await createGateway({
+      const created = await createGateway({
         port: current.gateway.port,
         host: current.gateway.bind,
         upstream: { host: '127.0.0.1', port: upstreamPort },
@@ -195,13 +293,26 @@ export async function apply(ctx, config = {}) {
         restart,
         log,
       });
+      if (stopping()) {
+        // 卸载清理已经跑过，这时才建好的网关没人负责关闭，在这里收尾
+        try {
+          const closed = created?.close?.();
+          if (closed && typeof closed.catch === 'function') closed.catch(() => {});
+        } catch {
+          /* 卸载路径，忽略关闭异常 */
+        }
+        return;
+      }
+      gateway = created;
       log.info(`frp-pocket: 网关已监听 ${gateway.bind}:${gateway.port} → 127.0.0.1:${upstreamPort}`);
     } catch (err) {
+      if (stopping()) return;
       log.warn(`frp-pocket: 网关启动失败 | ${err?.code ?? ''} ${err?.message ?? err}`);
     }
   }
 
-  const disposeRpc = installRpc(ctx, {
+  if (stopping()) return;
+  disposeRpc = installRpc(ctx, {
     getConfig: liveConfig,
     saveConfig: (patch) => {
       current = updateConfig(patch);
@@ -225,32 +336,24 @@ export async function apply(ctx, config = {}) {
     } catch (err) {
       log.warn(`frp-pocket: 域名预检异常，按原样启动 | ${err?.message ?? err}`);
     }
+    if (stopping()) return;
     const result = frpc.start();
     if (result && result.ok === false) log.warn(`frp-pocket: frpc 启动失败 | ${result.error}`);
   }
+  };
 
-  ctx.effect(() => () => {
+  // rc.1：把启动流程登记为 fiber 的活跃任务，卸载会等它收尾后再释放资源。
+  // 旧版 Cordis 没有 task()，直接跑同一个 async 函数即可。
+  let task;
+  if (typeof ctx?.fiber?.task === 'function') {
     try {
-      frpc.stop();
-    } catch (err) {
-      log.warn(`frp-pocket: 停止 frpc 出错 | ${err?.message ?? err}`);
+      task = ctx.fiber.task(runStartup);
+    } catch {
+      task = null; // fiber 已不在运行态（极端时序）：退回普通后台任务
     }
-    try {
-      const closed = gateway?.close?.();
-      if (closed && typeof closed.catch === 'function') closed.catch(() => {});
-    } catch (err) {
-      log.warn(`frp-pocket: 关闭网关出错 | ${err?.message ?? err}`);
-    }
-    try {
-      disposeRpc?.();
-    } catch (err) {
-      log.warn(`frp-pocket: 卸载 RPC 出错 | ${err?.message ?? err}`);
-    }
-    try {
-      const disposed = upstreamAuth?.dispose?.();
-      if (disposed && typeof disposed.catch === 'function') disposed.catch(() => {});
-    } catch (err) {
-      log.warn(`frp-pocket: 注销上游认证出错 | ${err?.message ?? err}`);
-    }
+  }
+  if (!task) task = runStartup();
+  startupDone = Promise.resolve(task).catch((err) => {
+    if (!stopping()) log.warn(`frp-pocket: 启动流程异常 | ${err?.message ?? err}`);
   });
 }

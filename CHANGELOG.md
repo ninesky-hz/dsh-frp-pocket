@@ -1,3 +1,16 @@
+## 2026-12-29（宿主插件适配 DSH 0.4.0-rc.1）
+
+### app 1.21.7+83（宿主插件 0.6.5）
+
+App 功能代码未改，版本号随发版约定递增，与宿主插件 `dsh-frp-pocket` 0.6.5 配套：核对 DSH 0.4.0-rc.1 的产品与开发者变更，迁移关联服务键名，并利用新 Cordis 的 Fiber 信号与任务把插件启动/卸载生命周期做扎实。
+
+- **rc.1 改了什么**：产品侧新增会话全文搜索、辅助模型按任务配置、多本地工作区、长会话流畅度优化、停止后恢复排队消息，以及后台任务/CUA/插件管理/PDF·Office 预览等改进；开发者侧 Cordis 4.3 的 Fiber 新增 `signal`（开始卸载即 abort）与 `task()`（卸载等待活跃任务收尾）；关联服务键名由 `.` 改 `:`（如 `connection.authentication` → `connection:authentication`，rc.1 仍静默兼容旧写法，后续破坏性版本移除）；`ctx.on/once` 第三参数只接受 EventOptions 对象；移除 workflow 与 Ralph 工具；Web RPC、UI 槽位、客户端模块加载与 `webServer.register` 接口核对无破坏性变化。
+- **适配**：`packages/plugin/lib/upstream-auth.mjs` 导出 `AUTH_SERVICE_KEY` / `LEGACY_AUTH_SERVICE_KEY`，`installUpstreamAuth` 优先用新键 `connection:authentication` 做可选子上下文注入，同时保留旧键兼容 rc.4/rc.5；两种键只尝试注册一次，旧版 DSH 没有该服务时保持未就绪、继续走 launch token。
+- **生命周期改进**：`packages/plugin/lib/index.js` 的 `apply` 改为同步登记清理并立即返回，启动流程交给 `ctx.fiber.task()`；rc.1 卸载先 abort `fiber.signal`，端口等待立即醒来并跳过后续网关/RPC/frpc 启动，fiber 等任务落地后再释放资源。旧版没有 `task`/`signal` 时由 effect disposer 置位 `unloaded`，最迟在下一轮（≤200ms）轮询退出。资源释放幂等，避免“卸载时网关还没建好、建好后无人关闭”的竞态泄漏。
+- 测试：`upstream-auth.test.mjs` 适配双键并新增新键优先/只注册一次/旧点号兼容等断言；新增 `startup-lifecycle.test.mjs` 3 条（rc.1 卸载取消、旧版 disposer 兜底、正常启动与卸载清理），取消路径用假时钟确定性断言不依赖真实计时；用真实 Cordis 4.3.0 与 4.2.1 做临时集成验证，两版插件均激活、认证 provider 注册一次且可注销、卸载后无 RPC/peer 残留。插件全量 `node --test test/*.test.mjs` **163 通过**。
+
+---
+
 ## 2026-12-24（修复 DSH 0.3.0-rc.5 下 App 握手缺 dsh-auth cookie）
 
 ### app 1.21.6+82（宿主插件 0.6.4）

@@ -10,14 +10,18 @@ import {
 } from '../lib/upstream-auth.mjs';
 
 /**
- * 模拟 Cordis 4.2 的服务栅栏：父上下文只 inject 了 connection，
+ * 模拟 Cordis 的服务栅栏：父上下文只 inject 了 connection，
  * 直接读 connection.authentication 会抛 "cannot get property ... without inject"；
- * 只有通过 ctx.inject(['connection.authentication'], cb) 拿到的子上下文才能看到该服务。
+ * 只有通过 ctx.inject([key], cb) 拿到的子上下文才能看到该服务。
+ *
+ * normalize=false 模拟 rc.4 / rc.5（Cordis 4.2，只认旧点号键 connection.authentication）；
+ * normalize=true  模拟 rc.1（Cordis 4.3，点号键归一化成冒号键 connection:authentication，两个候选都会命中）。
  */
-function fakeCtx({ registerThrows = false, available = true, manual = false } = {}) {
+function fakeCtx({ registerThrows = false, available = true, manual = false, normalize = false } = {}) {
   const state = {
     providers: [],
     registeredPrincipal: null,
+    createPeerCalls: 0,
     unregisterCalls: 0,
     peerDisposeCalls: 0,
     injectCalls: [],
@@ -30,9 +34,10 @@ function fakeCtx({ registerThrows = false, available = true, manual = false } = 
       state.controller.abort();
     },
   };
-  let pending = null;
+  let pending = [];
   const connection = {
     createPeer(options) {
+      state.createPeerCalls += 1;
       state.registeredPrincipal = options.principal;
       return peer;
     },
@@ -52,34 +57,36 @@ function fakeCtx({ registerThrows = false, available = true, manual = false } = 
       };
     },
   };
-  const run = () => {
-    // 子上下文：父 fiber 已 inject connection，本子上下文额外 inject connection.authentication
+  const run = (callback) => {
+    // 子上下文：父 fiber 已 inject connection，本子上下文额外 inject 认证服务
     const sub = {
       connection: {
         createPeer: connection.createPeer,
         authentication,
       },
     };
-    run.callback(sub);
+    callback(sub);
   };
+  const canonical = (key) => (normalize ? key.replaceAll('.', ':') : key);
+  const target = normalize ? 'connection:authentication' : 'connection.authentication';
   const ctx = {
     connection,
     inject(deps, callback) {
       state.injectCalls.push(deps);
-      if (!available) return { dispose() {} }; // 旧版：服务永远不存在，回调不执行
-      run.callback = callback;
+      // 旧版：服务永远不存在，回调不执行；不匹配当前运行时的键也一直 pending
+      if (!available || deps.length !== 1 || canonical(deps[0]) !== target) return { dispose() {} };
       if (manual) {
-        pending = run;
+        pending.push(() => run(callback));
         return { dispose() {} };
       }
-      run();
+      run(callback);
       return { dispose() {} };
     },
   };
   state.activate = () => {
-    const fn = pending;
-    pending = null;
-    if (fn) fn();
+    const fns = pending;
+    pending = [];
+    for (const fn of fns) fn();
   };
   return { ctx, state, peer };
 }
@@ -91,7 +98,8 @@ test('installUpstreamAuth：通过 ctx.inject 子上下文注册 provider，父�
   assert.equal(auth.header, GATEWAY_AUTH_HEADER);
   assert.match(auth.value, /^[0-9a-f]{64}$/);
   assert.equal(auth.ready, true);
-  assert.deepEqual(state.injectCalls, [['connection.authentication']]);
+  assert.deepEqual(state.injectCalls, [['connection:authentication'], ['connection.authentication']]);
+  assert.equal(state.createPeerCalls, 1);
   assert.deepEqual(state.registeredPrincipal, { kind: 'owner' });
   assert.equal(state.providers.length, 1);
 
@@ -112,6 +120,32 @@ test('installUpstreamAuth：通过 ctx.inject 子上下文注册 provider，父�
   // peer 失效后不再认
   state.controller.abort();
   assert.equal(provider.authenticate({ headers: { [GATEWAY_AUTH_HEADER]: auth.value } }), undefined);
+});
+
+test('installUpstreamAuth：rc.1（Cordis 4.3 冒号键归一化）两个候选命中同一服务，只注册一次', () => {
+  const { ctx, state, peer } = fakeCtx({ normalize: true });
+  const auth = installUpstreamAuth(ctx);
+  assert.ok(auth);
+  assert.equal(auth.ready, true);
+  // 先冒号（新）后点号（旧兼容）；旧点号被 Cordis 归一化到同一服务，也会回调
+  assert.deepEqual(state.injectCalls, [['connection:authentication'], ['connection.authentication']]);
+  assert.equal(state.createPeerCalls, 1, '两个别名指向同一服务，只应建一次 Peer');
+  assert.deepEqual(state.registeredPrincipal, { kind: 'owner' });
+  assert.equal(state.providers.length, 1);
+  const provider = state.providers[0];
+  assert.equal(provider.authenticate({ headers: { [GATEWAY_AUTH_HEADER]: auth.value } }), peer);
+  assert.equal(provider.authenticate({ headers: { [GATEWAY_AUTH_HEADER]: 'wrong' } }), undefined);
+});
+
+test('installUpstreamAuth：rc.1 服务稍后才就绪，两个候选回调都到达也只注册一次', () => {
+  const { ctx, state } = fakeCtx({ normalize: true, manual: true });
+  const auth = installUpstreamAuth(ctx);
+  assert.equal(auth.ready, false);
+  assert.equal(state.createPeerCalls, 0);
+  state.activate();
+  assert.equal(auth.ready, true);
+  assert.equal(state.createPeerCalls, 1);
+  assert.equal(state.providers.length, 1);
 });
 
 test('installUpstreamAuth：子上下文稍后才就绪，ready 之前不写认证头，就绪后再写', () => {
@@ -160,7 +194,7 @@ test('installUpstreamAuth：旧版 DSH（没有 connection.authentication 服务
   assert.equal(auth.ready, false);
   assert.equal(state.providers.length, 0);
   assert.equal(state.peerDisposeCalls, 0);
-  assert.deepEqual(state.injectCalls, [['connection.authentication']]);
+  assert.deepEqual(state.injectCalls, [['connection:authentication'], ['connection.authentication']]);
   const headers = { host: '127.0.0.1:1', [GATEWAY_AUTH_HEADER]: 'forged' };
   applyUpstreamAuth(headers, auth);
   assert.equal(headers[GATEWAY_AUTH_HEADER], undefined);
@@ -171,14 +205,17 @@ test('installUpstreamAuth：旧版 DSH（没有 connection.authentication 服务
 });
 
 test('installUpstreamAuth：注册抛错时降级（ready=false）并记 warn，不拖垮插件', () => {
-  const { ctx, state } = fakeCtx({ registerThrows: true });
-  const warnings = [];
-  const auth = installUpstreamAuth(ctx, { log: { warn: (m) => warnings.push(m) } });
-  assert.ok(auth);
-  assert.equal(auth.ready, false);
-  assert.equal(state.providers.length, 0);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /上游认证注册失败/);
+  for (const normalize of [false, true]) {
+    const { ctx, state } = fakeCtx({ registerThrows: true, normalize });
+    const warnings = [];
+    const auth = installUpstreamAuth(ctx, { log: { warn: (m) => warnings.push(m) } });
+    assert.ok(auth);
+    assert.equal(auth.ready, false);
+    assert.equal(state.providers.length, 0);
+    assert.equal(state.createPeerCalls, 1, '注册失败也不再用另一个别名重试');
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /上游认证注册失败/);
+  }
 });
 
 test('applyUpstreamAuth：覆盖客户端伪造的同名头并写入真实 secret', () => {
