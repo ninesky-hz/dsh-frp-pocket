@@ -1,3 +1,16 @@
+## 2026-12-29（宿主插件适配 DSH 0.4.0-rc.2）
+
+### app 1.21.9+85（宿主插件 0.6.6）
+
+App 功能代码未改，版本号随发版约定递增，与宿主插件 `dsh-frp-pocket` 0.6.6 配套：确认 DSH 0.4.0-rc.2 没有破坏插件接口，并针对 rc.2 的文件权限调整，把含隧道 token 的 `frpc.toml` 权限收紧做完整。
+
+- **rc.2 改了什么**：上游只合入两项修复——`write`、`apply_patch` 等工具及 `ctx.fs.writeText` 在 POSIX 上新建文本文件由 0600 改为 0644（受 umask 限制，替换已有文件时保留原权限）；修复部分已结束或手动停止的轮次不显示分叉按钮。依赖仍是 Cordis 4.3.0；逐包比对 rc.1 → rc.2 的 50 个 `@deepseek-ai/*` 包，Web RPC、`webServer.register`、客户端模块加载、`slots` 槽位与服务键名约定均无变化。分叉按钮和布局样式属于宿主自身，不涉及我们的 FRP 面板。
+- **适配结论**：`packages/plugin/lib/upstream-auth.mjs` 的 `connection:authentication` 优先 / 旧点号兼容、`packages/plugin/lib/index.js` 的 `fiber.task()` + `fiber.signal` 启动/卸载生命周期在 rc.2 上继续有效，沿用即可。插件不使用 `ctx.fs.writeText`，rc.2 把宿主工具新建文件放宽到 0644 不会放松我们的敏感文件权限；App 的 `session/events`、`models/catalog` 及旧宿主回退无需再改。
+- **改进**：`packages/plugin/lib/frpc.mjs` 写 `frpc.toml` 时原本已指定 `mode: 0o600`，但该选项只对新建文件生效；如果旧文件曾被手工放宽，重写后会沿用旧权限。现在每次启动重写后都尽力 `chmod 0600`（Windows 为 no-op，失败不影响隧道启动）。与 `config.json`、重启标记已有的“写后收紧”做法一致，`frpc.toml` 内的隧道 token 不再依赖文件最初创建时的权限。
+- 测试：`packages/plugin/test/startup-lifecycle.test.mjs` 用 `dshVersion: '0.4.0-rc.2'` 覆盖正常启动、注册 RPC 与卸载收尾；`upstream-auth.test.mjs` 标注 rc.1/rc.2 共用的冒号键归一化场景；`frpc.test.mjs` 新增“已有 0644 的 `frpc.toml` 重写后变 0600”回归（仅 POSIX 生效，Windows 跳过）。插件全量 `node --test test/*.test.mjs`：**163 通过，0 失败，1 跳过**（跳过项即 Windows 不支持的 POSIX mode 断言）；用真实 Cordis 4.3.0 跑认证注册与完整插件生命周期（取消等待 689ms 不起 RPC、正常启动注册一次、卸载释放一次）均通过。`flutter analyze packages/app` No issues；`flutter test` 全量 **624 通过**。
+
+---
+
 ## 2026-12-29（修复 DSH 0.4.0-rc.1 打开会话 404）
 
 ### app 1.21.8+84（宿主插件 0.6.5）

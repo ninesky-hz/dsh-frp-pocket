@@ -21,6 +21,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import {
+  chmodSync,
   closeSync,
   existsSync,
   fstatSync,
@@ -1005,6 +1006,13 @@ export function createFrpcManager({
       const p = paths();
       mkdirSync(p.dir, { recursive: true });
       writeFileSync(p.frpcToml, buildFrpcToml(cfg), { mode: 0o600 });
+      try {
+        // mode 只对新建文件生效：若旧版本/手工操作留下了宽松权限的 frpc.toml
+        // （里面有隧道 token），每次启动重写后也收紧到 0600。Windows 上是 no-op。
+        chmodSync(p.frpcToml, 0o600);
+      } catch {
+        /* 权限收紧失败不影响隧道启动 */
+      }
       tomlPath = p.frpcToml;
       logPath = frpcLogPath();
       // 上一次进程已经退出，此时截断安全（不会产生稀疏空洞）

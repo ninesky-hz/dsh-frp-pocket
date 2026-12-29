@@ -1,4 +1,4 @@
-// DSH 上游认证适配：0.2.2 的 launch token 与 0.3.0-rc.4+ / 0.4.0-rc.1 的 authentication provider
+// DSH 上游认证适配：0.2.2 的 launch token 与 0.3.0-rc.4+ / 0.4.0-rc.1+ 的 authentication provider
 //
 // rc.4 起 Connection 不再暴露 authenticatedUrl / requestRejection：
 //   - 首屏换 cookie 的 launch token 挪进了 @deepseek-ai/dsh-host-authentication-token；
@@ -8,7 +8,7 @@
 // 通过 connection:authentication.register 把它认成 owner Peer。
 // 旧版 DSH 没有 authentication / createPeer 时保持未就绪，网关照旧走 launch token。
 //
-// 0.4.0-rc.1（Cordis 4.3）起关联服务键名用冒号：connection:authentication。
+// 0.4.0-rc.1/rc.2（同为 Cordis 4.3）起关联服务键名用冒号：connection:authentication。
 // 当前运行时对旧点号写法静默归一化，后续破坏性版本会移除；这里同时注册两种键，
 // 冒号键在 rc.1+ 生效，旧点号键让 rc.4 / rc.5（Cordis 4.2）继续工作。
 
@@ -20,7 +20,7 @@ export const GATEWAY_AUTH_HEADER = 'x-dsh-pocket-gateway';
 /** 网关回给 App 的确认头：这次响应的上游认证由网关注入，不需要 dsh-auth-* cookie。 */
 export const GATEWAY_AUTH_ACK_HEADER = 'x-frp-pocket-gateway-auth';
 
-/** DSH 0.4.0-rc.1（Cordis 4.3）起的关联服务键名。 */
+/** DSH 0.4.0-rc.1/rc.2（Cordis 4.3）起的关联服务键名。 */
 export const AUTH_SERVICE_KEY = 'connection:authentication';
 
 /** rc.4 / rc.5（Cordis 4.2）使用的旧点号键名；rc.1 仍兼容，后续版本会移除。 */

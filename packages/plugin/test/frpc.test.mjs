@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, openSync, closeSync, writeFileSync, writeSync, readFileSync, statSync, rmSync, mkdirSync } from 'node:fs';
+import { existsSync, openSync, closeSync, writeFileSync, writeSync, readFileSync, statSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
@@ -241,6 +241,31 @@ function cfgForFix(over = {}) {
     },
   };
 }
+
+test('frpc.toml 重写：已有的宽松权限文件在启动时收紧为 0600（含隧道 token）', { skip: process.platform === 'win32' ? 'Windows 上 chmod 不改变 POSIX mode' : false }, () => {
+  cleanDataDir();
+  const p = paths();
+  mkdirSync(p.dir, { recursive: true });
+  writeFileSync(p.frpcToml, 'stale = true\n');
+  chmodSync(p.frpcToml, 0o644);
+  assert.equal(statSync(p.frpcToml).mode & 0o777, 0o644, '前置条件：旧文件是宽松权限');
+
+  const m = createFrpcManager({
+    getConfig: () => cfgForFix(),
+    log: QUIET,
+    spawnOverride: { command: process.execPath, args: ['-e', FAKE_FRPC] },
+  });
+  const r = m.start();
+  try {
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(statSync(p.frpcToml).mode & 0o777, 0o600, '启动重写后应收紧到 0600');
+    const toml = readFileSync(p.frpcToml, 'utf8');
+    assert.match(toml, /FixToken123456/, '重写后仍是当前配置生成的 TOML');
+    assert.doesNotMatch(toml, /stale = true/);
+  } finally {
+    m.stop();
+  }
+});
 
 async function waitFor(fn, timeoutMs = 8000, stepMs = 80) {
   const end = Date.now() + timeoutMs;

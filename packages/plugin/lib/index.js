@@ -51,7 +51,7 @@ function makeLog(ctx) {
 }
 
 /**
- * rc.1（Cordis 4.3）的 Fiber 提供 signal：插件开始卸载时 abort。
+ * rc.1/rc.2（同为 Cordis 4.3）的 Fiber 提供 signal：插件开始卸载时 abort。
  * rc.5 及更早没有该属性，返回 null，调用方回退到轮询 isDisposed。
  */
 function getFiberSignal(ctx) {
@@ -65,7 +65,7 @@ function getFiberSignal(ctx) {
 
 /**
  * 等 webServer 拿到端口（插件可能在 listen 之前 apply）。
- * signal 可被打断（rc.1 卸载时 abort），isDisposed 是旧版 DSH 的兜底。
+ * signal 可被打断（rc.1/rc.2 卸载时 abort），isDisposed 是旧版 DSH 的兜底。
  */
 async function waitForUpstreamPort(ctx, timeoutMs = 8000, { signal = null, isDisposed = () => false } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -342,7 +342,7 @@ export function apply(ctx, config = {}) {
   }
   };
 
-  // rc.1：把启动流程登记为 fiber 的活跃任务，卸载会等它收尾后再释放资源。
+  // rc.1/rc.2：把启动流程登记为 fiber 的活跃任务，卸载会等它收尾后再释放资源。
   // 旧版 Cordis 没有 task()，直接跑同一个 async 函数即可。
   let task;
   if (typeof ctx?.fiber?.task === 'function') {

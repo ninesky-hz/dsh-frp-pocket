@@ -15,7 +15,7 @@ import {
  * 只有通过 ctx.inject([key], cb) 拿到的子上下文才能看到该服务。
  *
  * normalize=false 模拟 rc.4 / rc.5（Cordis 4.2，只认旧点号键 connection.authentication）；
- * normalize=true  模拟 rc.1（Cordis 4.3，点号键归一化成冒号键 connection:authentication，两个候选都会命中）。
+ * normalize=true  模拟 rc.1/rc.2（同为 Cordis 4.3，点号键归一化成冒号键 connection:authentication，两个候选都会命中）。
  */
 function fakeCtx({ registerThrows = false, available = true, manual = false, normalize = false } = {}) {
   const state = {
@@ -122,7 +122,7 @@ test('installUpstreamAuth：通过 ctx.inject 子上下文注册 provider，父�
   assert.equal(provider.authenticate({ headers: { [GATEWAY_AUTH_HEADER]: auth.value } }), undefined);
 });
 
-test('installUpstreamAuth：rc.1（Cordis 4.3 冒号键归一化）两个候选命中同一服务，只注册一次', () => {
+test('installUpstreamAuth：rc.1/rc.2（Cordis 4.3 冒号键归一化）两个候选命中同一服务，只注册一次', () => {
   const { ctx, state, peer } = fakeCtx({ normalize: true });
   const auth = installUpstreamAuth(ctx);
   assert.ok(auth);
@@ -137,7 +137,7 @@ test('installUpstreamAuth：rc.1（Cordis 4.3 冒号键归一化）两个候选�
   assert.equal(provider.authenticate({ headers: { [GATEWAY_AUTH_HEADER]: 'wrong' } }), undefined);
 });
 
-test('installUpstreamAuth：rc.1 服务稍后才就绪，两个候选回调都到达也只注册一次', () => {
+test('installUpstreamAuth：rc.1/rc.2 服务稍后才就绪，两个候选回调都到达也只注册一次', () => {
   const { ctx, state } = fakeCtx({ normalize: true, manual: true });
   const auth = installUpstreamAuth(ctx);
   assert.equal(auth.ready, false);

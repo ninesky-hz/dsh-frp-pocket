@@ -1,4 +1,4 @@
-// 插件启动生命周期：rc.1 fiber.signal 打断启动、旧版 disposer 兜底、正常启动不被影响
+// 插件启动生命周期：rc.1/rc.2（同为 Cordis 4.3）fiber.signal 打断启动、旧版 disposer 兜底、正常启动不被影响
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -89,7 +89,7 @@ async function withTempHome(fn) {
   }
 }
 
-test('apply：rc.1 卸载先 abort fiber.signal，端口等待立即取消，不起网关/RPC', { timeout: 10000 }, async (t) => {
+test('apply：rc.1/rc.2 卸载先 abort fiber.signal，端口等待立即取消，不起网关/RPC', { timeout: 10000 }, async (t) => {
   // 用假时钟做确定性验证：abort 之后不推进任何计时器，启动也必须已经收完
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
   await withTempHome(async () => {
@@ -126,12 +126,12 @@ test('apply：旧版无 fiber.signal 时，卸载 effect disposer 置位也能�
   });
 });
 
-test('apply：端口就绪后正常启动网关并注册 RPC，卸载时全部收尾', async () => {
+test('apply：rc.2 端口就绪后正常启动网关并注册 RPC，卸载时全部收尾', async () => {
   await withTempHome(async () => {
     const gatewayPort = await freePort();
     writeConfig({ gateway: { port: gatewayPort, bind: '127.0.0.1' }, frp: { enabled: false } });
     const host = fakeHostCtx();
-    apply(host.ctx, { dshVersion: '0.4.0-rc.1' });
+    apply(host.ctx, { dshVersion: '0.4.0-rc.2' });
     await new Promise((r) => setTimeout(r, 40));
     host.state.webServer.port = 9; // 假上游端口：只用于让网关开始监听，不发请求
     await waitFor(() => host.state.rpcHandles === 1);
