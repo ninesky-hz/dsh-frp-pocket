@@ -55,10 +55,10 @@ enum DshLinkState {
 
 /// 一条流式帧的归类。
 enum DshFrameKind {
-  /// `session/follow` 首帧：只有 header + projections，`asOfSeq` 是历史分页的起点。
+  /// `session/follow` 首帧：header + 快照；`cursor`/`asOfSeq` 是历史分页的起点。
   snapshot,
 
-  /// 一条 durable 事件（与 `session/page` 里的记录同形）。
+  /// 一条 durable 事件（与 `session/events` / 旧版 `session/page` 里的记录同形）。
   event,
 
   /// 流式增量，只用于「正在输入」指示，不做渲染。
@@ -100,7 +100,8 @@ class DshStreamFrame {
 
   final DshFrameKind kind;
 
-  /// snapshot 帧里 `projections.asOfSeq`：`session/page` 的 `throughSeq` 起点。
+  /// snapshot 的 `cursor`（DSH 0.4.0-rc.1+），旧宿主退回 `projections.asOfSeq`：
+  /// 历史分页的 `throughSeq` 起点。
   final int? asOfSeq;
   final SessionLogEvent? event;
 
@@ -169,7 +170,8 @@ DshStreamFrame decodeDshStreamFrame(Object? raw) {
     final projections = asObjectMap(value['projections']);
     return DshStreamFrame(
       kind: DshFrameKind.snapshot,
-      asOfSeq: asInt(projections['asOfSeq']),
+      // rc.1 把快照游标提到顶层 `cursor`；旧宿主只有 projections.asOfSeq。
+      asOfSeq: asInt(value['cursor']) ?? asInt(projections['asOfSeq']),
       raw: value,
     );
   }
@@ -411,6 +413,9 @@ class DshRemote {
   }
 
   /// 拉一页历史。`throughSeq` 是手上最新的 seq；`beforeSeq` 用于往上翻更早的页。
+  ///
+  /// DSH 0.4.0-rc.1 起历史读口改名为 `session/events`；旧宿主仍只有
+  /// `session/page`，所以新口返回「接口不存在」时回退旧口。
   Future<SessionHistory> page(
     String sessionId, {
     required int throughSeq,
@@ -423,10 +428,14 @@ class DshRemote {
       'maxMessages': maxMessages,
       'beforeSeq': ?beforeSeq,
     };
-    final value = await call<Map<String, Object?>>(
-      'session/page',
-      <String, Object?>{'request': request},
-    );
+    final args = <String, Object?>{'request': request};
+    Map<String, Object?> value;
+    try {
+      value = await call<Map<String, Object?>>('session/events', args);
+    } on DshApiException catch (error) {
+      if (!_looksLikeMissingEndpoint(error)) rethrow;
+      value = await call<Map<String, Object?>>('session/page', args);
+    }
     return SessionHistory.fromJson(value);
   }
 
@@ -552,20 +561,28 @@ class DshRemote {
     return value.trim().isEmpty ? preset : value;
   }
 
-  /// 这台主机上可选的模型目录（`session/modelCatalog`，无参数、不需要 scope）。
+  /// 这台主机上可选的模型目录（rc.1 起是 `models/catalog`，无参数、不需要 scope）。
   ///
   /// 宿主没装模型选择服务时 RPC 会直接失败，或者 `groups` 为空——两种情况都
   /// 返回空表，让界面把入口藏起来。[defaultSelection] 是部署默认。
   Future<ModelCatalog> modelCatalog() async {
-    try {
-      final Map<String, Object?> value = await call<Map<String, Object?>>(
-        'session/modelCatalog',
-        const <String, Object?>{},
-      );
-      return ModelCatalog.fromJson(value);
-    } on Object {
-      return const ModelCatalog.empty();
+    for (final method in const <String>['models/catalog', 'session/modelCatalog']) {
+      try {
+        final Map<String, Object?> value = await call<Map<String, Object?>>(
+          method,
+          const <String, Object?>{},
+        );
+        return ModelCatalog.fromJson(value);
+      } on DshApiException catch (error) {
+        if (method == 'session/modelCatalog' ||
+            !_looksLikeMissingEndpoint(error)) {
+          return const ModelCatalog.empty();
+        }
+      } on Object {
+        return const ModelCatalog.empty();
+      }
     }
+    return const ModelCatalog.empty();
   }
 
   /// 切换会话的模型：`session/selectModel`。
@@ -1417,6 +1434,18 @@ class DshRemote {
     }
     return 'network_error';
   }
+}
+
+/// 新版本宿主把旧 Remote 端点移除后，网关通常直接回 HTTP 404；个别代理会
+/// 用 405/501，或把「没有这个方法」包成 RPC 的 method-unavailable。
+/// 只有这类错误才值得回退到旧端点，业务错误（401/403、参数不合法等）原样保留。
+bool _looksLikeMissingEndpoint(DshApiException error) {
+  if (error.statusCode == 404 ||
+      error.statusCode == 405 ||
+      error.statusCode == 501) {
+    return true;
+  }
+  return error.code == 'gateway/method-unavailable';
 }
 
 /// 一条多路复用流：负责建连、解帧、退避重连与收尾。

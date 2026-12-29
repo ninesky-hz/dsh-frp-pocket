@@ -1,3 +1,14 @@
+## 2026-12-29（修复 DSH 0.4.0-rc.1 打开会话 404）
+
+### app 1.21.8+84（宿主插件 0.6.5）
+
+- **症状**：升级 DSH 0.4.0-rc.1 后，App 能连上并看到会话列表，但打开会话显示「加载失败：http_404 / 接口返回 HTTP 404」，重试仍失败；设置页模型目录也拿不到 rc.1 的新目录。
+- **根因**：rc.1 将读取会话历史从 `session/page` 改为 `session/events`（返回主体仍是 `records` / `hasMore`，多一个顶层 `cursor`），并把模型目录从 `session/modelCatalog` 迁到 `models/catalog`；App 仍只调旧路径，网关对未注册方法返回 404。rc.1 实时快照还把游标 `cursor` 提到顶层，`projections.asOfSeq` 不再是唯一来源。
+- **改法**：`packages/app/lib/services/dsh_remote.dart` 的 `page()` 改走 `session/events`；只有旧宿主返回 404/405/501 或 `gateway/method-unavailable` 时才回退 `session/page`，其余业务错误原样上抛。`modelCatalog()` 先读 `models/catalog`，旧宿主缺端点时回退 `session/modelCatalog`，沿用现有解析器。实时快照的 `asOfSeq` 优先读顶层 `cursor`，旧版仍读 `projections.asOfSeq`。
+- 测试：`packages/app/test/dsh_remote_test.dart` 新增 rc.1 历史与目录路径、旧宿主回退、业务错误不误回退、顶层快照游标等回归断言；`flutter analyze packages/app` No issues，`flutter test` 全量 **624 通过**。
+
+---
+
 ## 2026-12-29（宿主插件适配 DSH 0.4.0-rc.1）
 
 ### app 1.21.7+83（宿主插件 0.6.5）
