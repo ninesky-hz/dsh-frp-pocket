@@ -160,6 +160,12 @@ void main() {
       expect(summary.goalRoundsStarted, 4);
       expect(summary.goalMaxRounds, 10);
       expect(summary.goalBlockedReason, '等待用户回答 questions.jsonl');
+      expect(summary.goalId, 'goal-1');
+      expect(summary.goalRevision, 3);
+      expect(summary.goalBlockedCode, 'awaiting_input');
+      expect(summary.isGoalBlocked, isTrue);
+      expect(summary.hasGoalRef, isTrue);
+      expect(summary.isGoalRoundsExhausted, isFalse);
       expect(summary.hasGoal, isTrue);
       expect(summary.goalPhaseLabel, '已受阻');
       // 模型选择：`next` 优先于 `lastUsed`。
@@ -189,6 +195,12 @@ void main() {
       expect(summary.goalRoundsStarted, 0);
       expect(summary.goalMaxRounds, 0);
       expect(summary.goalBlockedReason, isNull);
+      expect(summary.goalId, isNull);
+      expect(summary.goalRevision, 0);
+      expect(summary.goalBlockedCode, isNull);
+      expect(summary.isGoalBlocked, isFalse);
+      expect(summary.hasGoalRef, isFalse);
+      expect(summary.isGoalRoundsExhausted, isFalse);
       expect(summary.modelSelection, isNull);
     });
 

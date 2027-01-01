@@ -243,6 +243,8 @@ class _SessionCard extends StatelessWidget {
     required this.pinned,
     required this.onTap,
     required this.onMore,
+    this.onResumeGoal,
+    this.resumingGoal = false,
   });
 
   final SessionSummary session;
@@ -254,6 +256,12 @@ class _SessionCard extends StatelessWidget {
   final bool pinned;
   final VoidCallback onTap;
   final VoidCallback onMore;
+
+  /// 点了任务区「继续」：由外层调 `goals/resume` 把受阻的 goal 重新拉起来。
+  final VoidCallback? onResumeGoal;
+
+  /// 这条会话的恢复请求正在飞（按钮换成转圈，防连点）。
+  final bool resumingGoal;
 
   @override
   Widget build(BuildContext context) {
@@ -284,7 +292,11 @@ class _SessionCard extends StatelessWidget {
                     ),
                     if (session.hasGoal) ...<Widget>[
                       const SizedBox(height: 6),
-                      _GoalSection(session: session),
+                      _GoalSection(
+                        session: session,
+                        onResume: onResumeGoal,
+                        resuming: resumingGoal,
+                      ),
                     ],
                     if (session.cwd.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 4),
@@ -371,9 +383,15 @@ class _SessionCard extends StatelessWidget {
 /// 这条会话「正在做什么」的人话，单独一行最多两行截断；受阻原因只在 blocked 时
 /// 出现，用错误色提示它当前卡在哪。
 class _GoalSection extends StatelessWidget {
-  const _GoalSection({required this.session});
+  const _GoalSection({
+    required this.session,
+    this.onResume,
+    this.resuming = false,
+  });
 
   final SessionSummary session;
+  final VoidCallback? onResume;
+  final bool resuming;
 
   @override
   Widget build(BuildContext context) {
@@ -423,6 +441,30 @@ class _GoalSection extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.error,
+            ),
+          ),
+        ],
+        if (session.isGoalBlocked) ...<Widget>[
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: ValueKey<String>('goal-resume.${session.sessionId}'),
+              onPressed: resuming ? null : onResume,
+              icon: resuming
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.play_arrow_rounded, size: 18),
+              label: Text(resuming ? '正在继续…' : '继续'),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
             ),
           ),
         ],

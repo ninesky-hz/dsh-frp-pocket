@@ -1,3 +1,14 @@
+## 2027-01-01（会话卡片：受阻任务加「继续」按钮）
+
+### app 1.21.10+86
+
+- **症状**：工作台里标着「已受阻」的目标（例如「连续 5 轮没有任何产出」）在 App 里只能看到徽章和受阻原因，没有恢复入口；电脑端有继续操作，App 里找不到。
+- **根因**：会话卡片的任务区只做了只读展示（阶段、回合、目标、受阻原因），`goals/resume` 这个宿主 RPC 在 App 端没有封装也没有入口。
+- **改法**：`SessionSummary` 解析 `goal.id`、`goal.revision`、`goal.blockedReason.code`，新增 `isGoalBlocked` / `hasGoalRef` / `isGoalRoundsExhausted`；`DshRemote.resumeGoal()` 调 `goals/resume`，参数 `{agentId, ref:{id, revision}}`；受阻的目标卡片里加「继续」按钮（`goal-resume.<sessionId>`，请求中显示转圈防连点），成功后提示并刷新列表；回调带旧修订号（`GOAL_STALE_REVISION`）时提示并刷新后重试，`GOAL_AGENT_NOT_LIVE` 提示先在电脑端打开该会话，回合用尽（`roundsStarted >= maxGoalRounds`）时只提示不发送请求。
+- 测试：`packages/app/test/host_sessions_goal_resume_test.dart` 覆盖受阻按钮与 RPC 参数、非受阻/无目标不显示、回合用尽拦截、修订号过期刷新、代理不在线提示、`goals/resume` 信封结构；`session_summary_test.dart` 补新字段断言。`flutter analyze packages/app` No issues，`flutter test` 全量 **630 通过**（较上一版 +6）。
+
+---
+
 ## 2026-12-29（宿主插件适配 DSH 0.4.0-rc.2）
 
 ### app 1.21.9+85（宿主插件 0.6.6）

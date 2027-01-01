@@ -16,10 +16,13 @@ class SessionSummary {
     this.updatedAt,
     this.tokens = 0,
     this.goalPhase,
+    this.goalId,
+    this.goalRevision = 0,
     this.goalObjective,
     this.goalRoundsStarted = 0,
     this.goalMaxRounds = 0,
     this.goalBlockedReason,
+    this.goalBlockedCode,
     this.parentSessionId,
     this.origin,
     this.blank = false,
@@ -50,10 +53,13 @@ class SessionSummary {
       updatedAt: _asDate(json['updatedAt']),
       tokens: _asInt(usage['uncachedInputTokens']) + _asInt(usage['outputTokens']),
       goalPhase: _asText(goal['phase']),
+      goalId: _asText(goal['id']),
+      goalRevision: _asInt(goal['revision']),
       goalObjective: _asText(goal['objective']),
       goalRoundsStarted: _asInt(goalProjection['roundsStarted']),
       goalMaxRounds: _asInt(goal['maxGoalRounds']),
       goalBlockedReason: _asText(_asMap(goal['blockedReason'])['message']),
+      goalBlockedCode: _asText(_asMap(goal['blockedReason'])['code']),
       parentSessionId: _asText(json['parentSessionId']),
       origin: _asText(json['origin']),
       blank: _asBool(json['blank']),
@@ -81,6 +87,16 @@ class SessionSummary {
   /// goal 阶段（`active | paused | blocked | complete` 等），没有 goal 时为 null。
   final String? goalPhase;
 
+  /// goal 的稳定 id（`projections.values.goal.goal.id`）。
+  ///
+  /// 恢复 / 暂停这类写操作要把 `{id, revision}` 作为 `ref` 传给宿主，宿主只认
+  /// 当前这一版（乐观并发）；缺失时为 null。
+  final String? goalId;
+
+  /// goal 的当前修订号（`projections.values.goal.goal.revision`），每次持久化
+  /// 变更 +1。缺失或非法时为 0。
+  final int goalRevision;
+
   /// goal 的目标描述（`projections.values.goal.goal.objective`）。
   ///
   /// 这是「这条会话正在做什么任务」的人话版本；没有 goal 或字段缺失时为 null。
@@ -98,6 +114,11 @@ class SessionSummary {
 
   /// goal 受阻原因的人话（`goal.goal.blockedReason.message`），非 blocked 时为 null。
   final String? goalBlockedReason;
+
+  /// goal 受阻原因的机器码（`goal.goal.blockedReason.code`），例如 `idle`。
+  ///
+  /// 只用于程序判断；界面上展示的仍是 [goalBlockedReason]。
+  final String? goalBlockedCode;
 
   /// 派生子会话（worker）指回父会话的 id；顶层会话为 null。
   final String? parentSessionId;
@@ -140,6 +161,18 @@ class SessionSummary {
   /// 这条会话挂着一个 goal（任务）时才是 true，列表页据此决定要不要画任务区。
   bool get hasGoal => goalPhase != null;
 
+  /// 任务正卡在「已受阻」：列表卡片据此给出「继续」入口。
+  bool get isGoalBlocked => goalPhase == 'blocked';
+
+  /// 有没有足够的信息去调 `goals/resume`（需要 id 与正整数修订号）。
+  bool get hasGoalRef => goalId != null && goalRevision > 0;
+
+  /// 回合预算是否已经用尽（`roundsStarted >= maxGoalRounds`）。
+  ///
+  /// 宿主此时会拒绝 resume，界面提前拦住，给一句人话而不是等一次失败往返。
+  bool get isGoalRoundsExhausted =>
+      goalMaxRounds > 0 && goalRoundsStarted >= goalMaxRounds;
+
   /// goal 阶段的中文标签；没有 goal 时为 null。
   ///
   /// DSH 给的是机器值（`active | paused | blocked | complete`），不认识的值原样
@@ -169,10 +202,13 @@ class SessionSummary {
     updatedAt: updatedAt,
     tokens: tokens,
     goalPhase: goalPhase,
+    goalId: goalId,
+    goalRevision: goalRevision,
     goalObjective: goalObjective,
     goalRoundsStarted: goalRoundsStarted,
     goalMaxRounds: goalMaxRounds,
     goalBlockedReason: goalBlockedReason,
+    goalBlockedCode: goalBlockedCode,
     parentSessionId: parentSessionId,
     origin: origin,
     blank: blank,

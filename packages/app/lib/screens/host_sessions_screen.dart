@@ -105,6 +105,9 @@ class _HostSessionsScreenState extends State<HostSessionsScreen>
   /// 正在等 session/create 返回（按钮换成转圈，防连点）。
   bool _creating = false;
 
+  /// 正在等 `goals/resume` 返回的会话 id（对应卡片按钮换成转圈，防连点）。
+  final Set<String> _resumingGoals = <String>{};
+
   /// 本机已读水位（sessionId → epoch 毫秒）。行标记由它 + 会话快照算出来，
   /// 不是存下来的状态，所以下拉刷新 / live 帧重建时会自动重算。
   Map<String, int> _seen = const <String, int>{};
@@ -459,10 +462,13 @@ class _HostSessionsScreenState extends State<HostSessionsScreen>
           a.updatedAt != b.updatedAt ||
           a.tokens != b.tokens ||
           a.goalPhase != b.goalPhase ||
+          a.goalId != b.goalId ||
+          a.goalRevision != b.goalRevision ||
           a.goalObjective != b.goalObjective ||
           a.goalRoundsStarted != b.goalRoundsStarted ||
           a.goalMaxRounds != b.goalMaxRounds ||
-          a.goalBlockedReason != b.goalBlockedReason) {
+          a.goalBlockedReason != b.goalBlockedReason ||
+          a.goalBlockedCode != b.goalBlockedCode) {
         return false;
       }
     }
@@ -667,6 +673,75 @@ class _HostSessionsScreenState extends State<HostSessionsScreen>
   }
 
   // ------------------------------------------------------------- 行操作
+
+  /// 「继续」：把受阻的 goal 重新拉起来（`goals/resume`）。
+  ///
+  /// `ref` 带列表快照里的 goal id 与修订号，宿主按修订号做乐观校验：过期
+  /// （比如别的端刚改过）会回 `GOAL_STALE_REVISION`，这里提示并刷新列表拿新值。
+  Future<void> _resumeGoal(SessionSummary session) async {
+    final id = session.sessionId;
+    if (_resumingGoals.contains(id)) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final remote = _remote;
+    if (remote == null) {
+      messenger.showSnackBar(const SnackBar(content: Text('当前连接不支持继续任务')));
+      return;
+    }
+    final goalId = session.goalId;
+    final revision = session.goalRevision;
+    if (goalId == null || revision <= 0) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('任务信息不完整，下拉刷新列表后再试')),
+      );
+      return;
+    }
+    if (session.isGoalRoundsExhausted) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            '回合已用完（${session.goalRoundsStarted}/${session.goalMaxRounds}），先调高回合上限再继续',
+          ),
+        ),
+      );
+      return;
+    }
+    setState(() => _resumingGoals.add(id));
+    var needRefresh = false;
+    try {
+      await remote.resumeGoal(id, goalId: goalId, revision: revision);
+      if (!mounted) return;
+      messenger.showSnackBar(const SnackBar(content: Text('已继续任务')));
+      needRefresh = true;
+    } on DshApiException catch (error) {
+      if (!mounted) return;
+      needRefresh = true;
+      if (error.code == 'GOAL_STALE_REVISION') {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('任务状态刚变过，已刷新列表，请再点一次「继续」')),
+        );
+      } else if (error.code == 'GOAL_AGENT_NOT_LIVE') {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('这个会话还没在电脑端打开过，先在电脑端打开一次再试')),
+        );
+      } else {
+        messenger.showSnackBar(
+          SnackBar(content: Text('继续失败：${_describeActionError(error)}')),
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('继续失败：${_describeActionError(error)}')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _resumingGoals.remove(id));
+      }
+    }
+    if (needRefresh && mounted) {
+      unawaited(_refreshQuietly());
+    }
+  }
 
   /// 「⋯」入口：底部动作表，顺序按「最常用 → 最不可逆」排。
   Future<void> _showSessionActions(SessionSummary session) async {
@@ -1140,6 +1215,8 @@ class _HostSessionsScreenState extends State<HostSessionsScreen>
       pinned: _workspace.isPinned(session.sessionId),
       onTap: () => unawaited(_openSession(session)),
       onMore: () => unawaited(_showSessionActions(session)),
+      onResumeGoal: () => unawaited(_resumeGoal(session)),
+      resumingGoal: _resumingGoals.contains(session.sessionId),
     );
   }
 

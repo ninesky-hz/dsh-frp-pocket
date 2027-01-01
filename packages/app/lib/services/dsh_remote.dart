@@ -585,6 +585,22 @@ class DshRemote {
     return const ModelCatalog.empty();
   }
 
+  /// 继续/恢复一个被阻塞或暂停的 goal：`goals/resume`。
+  ///
+  /// scope 走会话（`agentId` 就是会话 id），`ref` 带 goal 的 id 与当前修订号
+  /// （宿主按修订号做乐观并发校验，过期会回 `GOAL_STALE_REVISION`）。
+  /// 成功返回宿主给的最新 GoalView；回合预算用尽时宿主回 `GOAL_INVALID_TRANSITION`。
+  Future<Map<String, Object?>> resumeGoal(
+    String sessionId, {
+    required String goalId,
+    required int revision,
+  }) {
+    return call<Map<String, Object?>>('goals/resume', <String, Object?>{
+      'agentId': sessionId,
+      'ref': <String, Object?>{'id': goalId, 'revision': revision},
+    });
+  }
+
   /// 切换会话的模型：`session/selectModel`。
   ///
   /// 返回宿主归一化后的实际选择（provider/model/effort 可能被换成别名或默认值），
